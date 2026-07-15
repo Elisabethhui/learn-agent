@@ -6,6 +6,15 @@ from .storage_contract import (
     VaultLayout,
     build_vault_layout,
 )
+from .provenance import (
+    ConflictRecord,
+    ContributionGraph,
+    ContributionGraphNode,
+    ContributionRecord,
+    SourceIntake,
+    SourceMaterial,
+    SUPPORTED_SOURCE_TYPES,
+)
 from .target_intake import (
     BaselineDimensionSignal,
     BaselineVector,
@@ -20,12 +29,19 @@ from .target_intake import (
 
 __all__ = [
     "AccessPolicy",
+    "ConflictRecord",
+    "ContributionGraph",
+    "ContributionGraphNode",
+    "ContributionRecord",
     "BaselineDimensionSignal",
     "BaselineVector",
     "ClarificationRound",
     "CurriculumPlacement",
     "NamingConventions",
     "PrerequisiteSignal",
+    "SourceIntake",
+    "SourceMaterial",
+    "SUPPORTED_SOURCE_TYPES",
     "StorageContract",
     "StorageZone",
     "TargetCandidate",
