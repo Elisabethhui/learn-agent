@@ -225,6 +225,17 @@ A versioned record of a canonical knowledge entry so changes can be traced over 
 ### Data Lifecycle
 The retention, deletion, export, and migration rules that govern source material, drafts, canonical knowledge, and memory.
 
+The current implementation contract is a per-data-class retention matrix:
+
+- source material: user-auditable, tombstoneable at the record level, and hard-deletable only at the raw payload scope when provenance is preserved
+- draft: user-visible, versioned, tombstoneable, and migrates into canonical rather than being silently destroyed
+- canonical: user-visible, versioned, tombstoneable at the current version only, and history-preserving
+- short-term memory: system-internal, expires by default, and may be hard-deleted because it carries no durable history
+- long-term memory: user-auditable, versioned, tombstoneable at the current version, and history-preserving
+- events: system-internal, append-only, and archived rather than rewritten
+- trace: system-internal, append-only, and archived rather than rewritten
+- version history: user-auditable, versioned, and history-preserving
+
 ### Target Portfolio
 The set of active, branch, paused, archived, or completed learning targets managed by the system.
 

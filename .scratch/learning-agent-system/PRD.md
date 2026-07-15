@@ -149,6 +149,25 @@ Build a production-grade learning agent that helps a user clarify an intended le
 - Promote externally retrieved material only after strong source confidence or user confirmation.
 - Allow source provenance to support detach and recompute later.
 
+### 5.15 Retention matrix and lifecycle boundaries
+- Treat retention as a per-data-class contract rather than a single global delete rule.
+- Distinguish user-visible / user-auditable content from system-internal runtime data.
+- Preserve history for draft, canonical, long-term memory, events, trace, and version history records.
+- Allow hard delete only where the contract says the underlying payload can be removed without erasing provenance history.
+
+Default lifecycle contract:
+
+| Data class | User boundary | Default lifecycle | Tombstone scope | Hard delete scope | History rule |
+|---|---|---|---|---|---|
+| Source material | user-auditable | retain | current record | raw payload only | preserve provenance and derived history |
+| Draft | user-visible | retain then archive or migrate | current record | none | preserve draft revisions |
+| Canonical | user-visible | retain | current version | none | preserve version history and rationale |
+| Short-term memory | system-internal | expire | none | full record | no durable history |
+| Long-term memory | user-auditable | retain then supersede or archive | current version | none | preserve versions, corrections, and provenance |
+| Events | system-internal | retain then archive | none | none | append-only runtime history |
+| Trace | system-internal | retain then archive | none | none | append-only observability history |
+| Version history | user-auditable | retain | current version pointer | none | preserve the full line of versions |
+
 ## 6. User Stories
 
 - As a user with a vague goal, I want the agent to help me clarify what I should learn.
@@ -204,10 +223,8 @@ Source Material -> Raw Zone -> Extraction -> Chunking -> Signal Extraction -> Dr
 - Exact storage format
 - Obsidian folder and file organization
 - Numeric thresholds and timing values
-- Exact retention and expiration windows by data class
 - Canonical entry version diff format
 - Exact state transition rules for curriculum state machine
-- Exact retention policy wording for different data classes
 - Exact source plugin interface
 - Exact detach / rollback mechanics for external sources
 

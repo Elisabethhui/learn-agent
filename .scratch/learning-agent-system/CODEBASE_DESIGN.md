@@ -738,9 +738,19 @@ The four research notes have now established product-level defaults. These shoul
 - Core metrics should include target clarification convergence, baseline placement accuracy, curriculum alignment, checkpoint false pass / fail, review retention, memory utility, and source traceability / detach correctness.
 - Treat pedagogical quality, delayed retention, and provenance integrity as primary; style and fluency are secondary.
 
+### 11.5 Retention matrix
+
+- Source material is user-auditable provenance input.
+- Draft, canonical, long-term memory, and version history are user-visible or user-auditable content that must preserve history.
+- Short-term memory, events, and trace are system-internal runtime data.
+- Hard delete is limited to raw source payloads and short-term memory records when the policy allows it.
+- Canonical, long-term memory, events, trace, and version history use tombstone or archive semantics instead of silent erasure.
+- Draft promotion and long-term memory correction create new versions instead of mutating history in place.
+- User delete on canonical or long-term memory data tombstones the active version and leaves prior history intact.
+- Runtime events and traces remain append-only and are archived rather than rewritten.
+
 ## 12. Research Needed
 
-- Exact numeric thresholds for confidence, review cadence, and memory decay.
 - Exact benchmark corpus composition and release threshold.
 - Exact prompt shapes for target clarification and quiz generation.
 

@@ -54,6 +54,15 @@ from .curriculum import (
 from .memory_governance import MemoryDecision, MemoryEntry, MemoryGovernanceStore, MemoryProposal
 from .evaluation import BenchmarkLayer, EvaluationBlueprint, EvaluationHarness, TraceReplayContract
 from .evaluation import TraceReplaySnapshot
+from .retention_matrix import (
+    DataClass,
+    HardDeleteScope,
+    LifecycleSurface,
+    RetentionAction,
+    RetentionMatrix,
+    RetentionRule,
+    TombstoneScope,
+)
 
 __all__ = [
     "AdjustmentRule",
@@ -93,6 +102,12 @@ __all__ = [
     "BenchmarkLayer",
     "EvaluationBlueprint",
     "EvaluationHarness",
+    "DataClass",
+    "HardDeleteScope",
+    "LifecycleSurface",
+    "RetentionAction",
+    "RetentionMatrix",
+    "RetentionRule",
     "StorageContract",
     "StorageZone",
     "ReviewPlan",
@@ -110,4 +125,5 @@ __all__ = [
     "build_baseline_vector",
     "TraceReplayContract",
     "TraceReplaySnapshot",
+    "TombstoneScope",
 ]

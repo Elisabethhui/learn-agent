@@ -169,6 +169,23 @@ These definitions exist to keep the knowledge model stable. The same words shoul
 - Default: externally retrieved material may enter Raw or Draft, but it should only become Canonical after either strong source confidence or user confirmation.
 - Default: source provenance should preserve enough information to detach a source contribution and recompute affected derived knowledge later.
 
+### 3.16 Retention matrix and lifecycle boundaries
+- Confirmed: retention should be defined per data class, not as one blanket delete rule.
+- Confirmed: user-visible and user-auditable data must be separated from system-internal runtime data.
+- Confirmed: draft, canonical, long-term memory, events, trace, and version history keep history rather than disappearing silently.
+- Default: hard delete is reserved for data that can be removed without erasing required provenance.
+
+| Data class | Boundary | Default lifecycle | Tombstone scope | Hard delete scope | History rule |
+|---|---|---|---|---|---|
+| Source material | user-auditable | retain | current record | raw payload only | keep provenance and derived history |
+| Draft | user-visible | retain then archive or migrate | current record | none | keep draft revisions |
+| Canonical | user-visible | retain | current version | none | keep version history and rationale |
+| Short-term memory | system-internal | expire | none | full record | no durable history |
+| Long-term memory | user-auditable | retain then supersede or archive | current version | none | keep versions, corrections, and provenance |
+| Events | system-internal | retain then archive | none | none | append-only runtime history |
+| Trace | system-internal | retain then archive | none | none | append-only observability history |
+| Version history | user-auditable | retain | current version pointer | none | keep the full line of versions |
+
 ## 4. Default Recommendation Table
 
 | Area | Recommended Default | Why |
@@ -251,7 +268,6 @@ Source Material -> Raw Zone -> Extraction -> Chunking -> Signal Extraction -> Dr
 - Numeric thresholds and timing values
 - Canonical entry version diff format
 - Exact state transition rules for curriculum state machine
-- Exact retention policy wording for different data classes
 - Exact source plugin interface
 - Exact detach / rollback mechanics for external sources
 
