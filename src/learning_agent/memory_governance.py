@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Literal
 
+from .runtime_policy import LEARNING_RUNTIME_POLICY
+
 
 MemorySensitivity = Literal["stable", "sensitive"]
 MemoryVisibility = Literal["shared", "isolated"]
@@ -198,4 +200,4 @@ class MemoryGovernanceStore:
 
     @staticmethod
     def _is_validated(proposal: MemoryProposal) -> bool:
-        return proposal.user_confirmed or proposal.validation_count >= 2
+        return proposal.user_confirmed or proposal.validation_count >= LEARNING_RUNTIME_POLICY.memory.validation_count_for_promotion

@@ -44,6 +44,7 @@ flowchart TB
 | Extraction and Normalization | Produce normalized text and structure | OCR, text extraction, chunking, format-specific cleanup | Curriculum planning |
 | Draft Assembly | Turn source signals into lightweight knowledge candidates | Knowledge point assembly, learning unit assembly, conflict detection | Full course authoring |
 | Canonical Promotion | Promote stable knowledge into canonical storage | Deduplication, aliasing, versioning, provenance binding | Rewriting target-specific primary content in canonical store |
+| Runtime Policy | Expose frozen thresholds and timing defaults | Confidence thresholds, conflict escalation, review cadence, memory decay, checkpoint thresholds | Hiding runtime judgment values in scattered literals |
 | Curriculum Orchestrator | Produce stage plans and checkpoint/review plans | Stage sequencing, checkpoint timing, remediation logic | Source extraction |
 | Memory Update | Decide what becomes short-term or long-term memory | Memory selection, retention, decay, isolation | Acting as canonical knowledge base |
 | Target Revision Handler | Reconcile target changes with active curriculum | refine/branch/replace handling, version retention | Mutating old versions in place |
@@ -174,6 +175,7 @@ Lifecycle:
 - `stage_id`
 - `learning_unit_ids`
 - `pass_criteria`
+- `pass_thresholds`
 - `probe_plan`
 - `remediation_plan`
 - `status`
@@ -187,6 +189,7 @@ Lifecycle:
 - `expected_signal`
 - `result`
 - `created_at`
+- `cadence_days`
 
 #### Remediation
 
@@ -197,6 +200,17 @@ Lifecycle:
 - `retry_policy`
 - `created_at`
 - `status`
+
+#### RuntimePolicy
+
+- `clarification`
+- `baseline`
+- `conflict`
+- `review`
+- `memory`
+- `checkpoint`
+
+This snapshot owns the frozen defaults for runtime judgment so the rest of the system can treat them as a single source of truth.
 
 ### 2.2 External source model
 
@@ -254,6 +268,9 @@ These objects are derived during execution and may be persisted for replay/debug
 - `ContributionDiff`
 - `AlignmentCheckResult`
 - `ConfidenceScore`
+- `CheckpointThresholds`
+- `ReviewCadence`
+- `RuntimePolicySnapshot`
 - `ReviewSchedule`
 - `MemoryUpdateDecision`
 - `RetrievalResult`

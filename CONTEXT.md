@@ -162,11 +162,17 @@ The rule set that determines how the system responds after a failed checkpoint, 
 ### Review Probe
 A lightweight post-review check used to verify whether review content was retained.
 
+The default review probe is one prompt with immediate feedback and no full retest.
+
 ### Remediation
 Additional learning work assigned after a failed checkpoint or exposed weakness.
 
+The checkpoint loop uses remediation before rollback as the default recovery order.
+
 ### Curriculum Orchestrator
 The module that turns target, canonical knowledge, and memory into a staged learning plan, checkpoint plan, and review plan.
+
+The default review cadence is stage-based: Foundation 1 day, Core 3 days, Application 2 days, Reinforcement 7 days, and Review 14 days.
 
 ### Target Revision
 A change to the learning target during an active learning process.
@@ -218,6 +224,18 @@ The broader measurement of whether the agent is converging on the target and lea
 
 ### Domain Safety Policy
 The set of content-level rules that govern how the system handles sensitive or high-risk knowledge domains.
+
+### Runtime Policy
+The frozen set of thresholds and timing defaults that drive runtime judgment.
+
+The current defaults are:
+
+- Target clarification: 5 rounds maximum, then 3 fallback candidates.
+- Candidate confidences: 0.66, 0.55, 0.44.
+- Conflict thresholds: 0.70 confidence floor, 0.60 escalation threshold.
+- Memory timing: 24h short-term TTL, 48h clarification-candidate TTL, 7d draft soft-decay, 90d long-term soft-decay, no default long-term hard expiration.
+- Memory promotion: 2 validations or explicit user confirmation.
+- Checkpoint thresholds: coverage 0.80, understanding 0.75, application 0.70.
 
 ### Knowledge Version
 A versioned record of a canonical knowledge entry so changes can be traced over time.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 
 from learning_agent.memory_governance import MemoryGovernanceStore, MemoryProposal
+from learning_agent.runtime_policy import LEARNING_RUNTIME_POLICY
 
 
 class MemoryGovernanceTest(unittest.TestCase):
@@ -13,7 +14,7 @@ class MemoryGovernanceTest(unittest.TestCase):
             memory_id="memory-01",
             content="The learner prefers concrete examples first.",
             sensitivity="stable",
-            validation_count=2,
+            validation_count=LEARNING_RUNTIME_POLICY.memory.validation_count_for_promotion,
             user_confirmed=True,
             provenance=("session-01", "user-confirmation"),
         )
@@ -53,7 +54,7 @@ class MemoryGovernanceTest(unittest.TestCase):
             memory_id="memory-02",
             content="The learner shared a private health detail.",
             sensitivity="sensitive",
-            validation_count=2,
+            validation_count=LEARNING_RUNTIME_POLICY.memory.validation_count_for_promotion,
             user_confirmed=True,
             explicit_sensitive_request=False,
             provenance=("session-01",),
@@ -67,7 +68,7 @@ class MemoryGovernanceTest(unittest.TestCase):
             memory_id="memory-03",
             content="The learner asked to remember a private preference.",
             sensitivity="sensitive",
-            validation_count=2,
+            validation_count=LEARNING_RUNTIME_POLICY.memory.validation_count_for_promotion,
             user_confirmed=True,
             explicit_sensitive_request=True,
             provenance=("session-01", "explicit-request"),

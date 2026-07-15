@@ -168,6 +168,28 @@ Default lifecycle contract:
 | Trace | system-internal | retain then archive | none | none | append-only observability history |
 | Version history | user-auditable | retain | current version pointer | none | preserve the full line of versions |
 
+### 5.16 Frozen runtime defaults
+- Freeze the runtime defaults that affect learning-agent judgment so implementation and tests use one source of truth.
+- Keep the defaults stable unless a new product decision changes them explicitly.
+- Expose the values as configurable policy inputs where deployment tuning is acceptable, but do not leave them implicit.
+
+| Area | Default | Configurable? | Trigger and fallback |
+|---|---|---|---|
+| Target clarification rounds | 5 | No | After 5 unclear rounds, present 2-3 candidate targets and recommend one |
+| Candidate fallback confidence | 0.66 / 0.55 / 0.44 | No | Used to rank fallback target candidates |
+| Conflict confidence threshold | 0.70 | Yes, with this default frozen | Below this, prefer recommendation-first handling |
+| Conflict escalation threshold | 0.60 | Yes, with this default frozen | Below this, or on repeated/high-risk conflicts, escalate to the user |
+| Review cadence | 1 / 3 / 2 / 7 / 14 days by stage | Yes, with this default frozen | Foundation / Core / Application / Reinforcement / Review |
+| Review probe size | 1 prompt | No | Keep review lightweight and do not expand into a full retest |
+| Memory decay windows | 24h / 48h / 7d / 90d / none | Yes, with this default frozen | Short-term expires quickly; long-term soft-decays but does not auto-expire |
+| Memory promotion validation | 2 validations | No | Promote stable memory only after repeated validation or user confirmation |
+| Checkpoint thresholds | 0.80 / 0.75 / 0.70 | Yes, with this default frozen | Coverage, understanding, and application must all pass |
+| Checkpoint rollback order | remediation before rollback | No | Retry only after remediation succeeds |
+
+- The default candidate count remains 3.
+- High-risk conflicts always escalate.
+- Long-term memory does not have a default hard expiration.
+
 ## 6. User Stories
 
 - As a user with a vague goal, I want the agent to help me clarify what I should learn.

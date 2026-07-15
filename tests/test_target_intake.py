@@ -10,6 +10,7 @@ from learning_agent.target_intake import (
     TargetClarifier,
     build_baseline_vector,
 )
+from learning_agent.runtime_policy import LEARNING_RUNTIME_POLICY
 
 
 class TargetIntakeTest(unittest.TestCase):
@@ -30,9 +31,13 @@ class TargetIntakeTest(unittest.TestCase):
         self.assertEqual(result.status, "candidate_fallback")
         self.assertEqual(result.rounds_used, 5)
         self.assertIsNone(result.stable_target)
-        self.assertEqual(len(result.candidates), 3)
+        self.assertEqual(len(result.candidates), LEARNING_RUNTIME_POLICY.clarification.fallback_candidate_count)
         self.assertIn(result.recommended_target, result.candidates)
         self.assertIn("practical", result.recommendation_reason)
+        self.assertEqual(
+            tuple(candidate.confidence for candidate in result.candidates),
+            LEARNING_RUNTIME_POLICY.target_candidate_confidences(),
+        )
 
     def test_target_clarification_returns_stable_target_when_a_round_resolves_it(self) -> None:
         clarifier = TargetClarifier()

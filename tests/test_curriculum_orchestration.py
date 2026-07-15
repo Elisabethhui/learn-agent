@@ -13,6 +13,7 @@ from learning_agent.target_intake import (
     PrerequisiteSignal,
     build_baseline_vector,
 )
+from learning_agent.runtime_policy import CheckpointAssessment, LEARNING_RUNTIME_POLICY
 
 
 class CurriculumOrchestrationTest(unittest.TestCase):
@@ -84,10 +85,19 @@ class CurriculumOrchestrationTest(unittest.TestCase):
             first_checkpoint.pass_criteria,
             ("coverage", "understanding", "application"),
         )
+        self.assertEqual(
+            first_checkpoint.pass_thresholds,
+            (
+                LEARNING_RUNTIME_POLICY.checkpoint.coverage_threshold,
+                LEARNING_RUNTIME_POLICY.checkpoint.understanding_threshold,
+                LEARNING_RUNTIME_POLICY.checkpoint.application_threshold,
+            ),
+        )
         self.assertTrue(first_checkpoint.remediation_before_rollback)
         self.assertEqual(first_checkpoint.rollback_order, "remediate-then-rollback")
 
         first_review = plan.review_plans[0]
+        self.assertEqual(first_review.cadence_days, 1)
         self.assertEqual(first_review.scope, "lightweight review probe")
         self.assertFalse(first_review.full_retest)
         self.assertEqual(first_review.max_prompts, 1)
@@ -107,6 +117,16 @@ class CurriculumOrchestrationTest(unittest.TestCase):
         self.assertTrue(checkpoint_result.requires_remediation)
         self.assertFalse(checkpoint_result.rollback_allowed)
         self.assertEqual(checkpoint_result.rollback_order, "remediate-then-rollback")
+        self.assertTrue(
+            loop.checkpoint_passes(
+                plan.checkpoint_plans[1],
+                CheckpointAssessment(
+                    coverage=0.80,
+                    understanding=0.75,
+                    application=0.70,
+                ),
+            )
+        )
 
     def test_review_probe_stays_lightweight_and_distinct_from_full_retest(self) -> None:
         orchestrator = CurriculumOrchestrator()

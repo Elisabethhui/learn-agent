@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal, Sequence
 
+from .runtime_policy import LEARNING_RUNTIME_POLICY
 
 ClarificationStatus = Literal["stable", "clarifying", "candidate_fallback"]
 
@@ -33,7 +34,7 @@ class TargetClarificationResult:
 
 
 class TargetClarifier:
-    max_rounds = 5
+    max_rounds = LEARNING_RUNTIME_POLICY.clarification.max_rounds
 
     def resolve(self, vague_target: str, rounds: Sequence[ClarificationRound]) -> TargetClarificationResult:
         bounded_rounds = tuple(rounds[: self.max_rounds])
@@ -63,22 +64,28 @@ class TargetClarifier:
 
     def generate_candidates(self, vague_target: str) -> tuple[TargetCandidate, ...]:
         subject = self._normalize_subject(vague_target)
-        return (
-            TargetCandidate(
-                label=f"Build practical skills in {subject}",
-                rationale="Best when the user wants the most executable learning path first.",
-                confidence=0.66,
+        policy = LEARNING_RUNTIME_POLICY.clarification
+        confidences = policy.fallback_candidate_confidences
+        if policy.fallback_candidate_count != len(confidences):
+            raise ValueError("fallback candidate confidence count must match the configured candidate count")
+
+        candidate_specs = (
+            (
+                f"Build practical skills in {subject}",
+                "Best when the user wants the most executable learning path first.",
             ),
-            TargetCandidate(
-                label=f"Learn the concepts behind {subject}",
-                rationale="Best when the user wants foundations and theory before practice.",
-                confidence=0.55,
+            (
+                f"Learn the concepts behind {subject}",
+                "Best when the user wants foundations and theory before practice.",
             ),
-            TargetCandidate(
-                label=f"Evaluate and compare {subject}",
-                rationale="Best when the user mainly wants judgment and selection skill.",
-                confidence=0.44,
+            (
+                f"Evaluate and compare {subject}",
+                "Best when the user mainly wants judgment and selection skill.",
             ),
+        )
+        return tuple(
+            TargetCandidate(label=label, rationale=rationale, confidence=confidence)
+            for (label, rationale), confidence in zip(candidate_specs, confidences)
         )
 
     def recommend(self, candidates: Sequence[TargetCandidate], vague_target: str) -> TargetCandidate:
@@ -222,7 +229,6 @@ def build_baseline_vector(
         curriculum_placement=placement,
     )
 
-
 def _derive_curriculum_placement(
     *,
     prerequisites: Sequence[PrerequisiteSignal],
@@ -232,10 +238,14 @@ def _derive_curriculum_placement(
     self_regulation: BaselineDimensionSignal,
     representation_tool_familiarity: BaselineDimensionSignal | None,
 ) -> CurriculumPlacement:
+    baseline_policy = LEARNING_RUNTIME_POLICY.baseline
     required_scores = [prerequisite.score for prerequisite in prerequisites if prerequisite.required]
     weakest_required_prerequisite = min(required_scores) if required_scores else 0
 
-    if representation_tool_familiarity is not None and representation_tool_familiarity.score == 0:
+    if (
+        representation_tool_familiarity is not None
+        and representation_tool_familiarity.score == baseline_policy.missing_tool_familiarity_score
+    ):
         return CurriculumPlacement(
             start_stage="foundation",
             pace="slow",
@@ -244,20 +254,23 @@ def _derive_curriculum_placement(
             rationale="Representation or tool familiarity is missing, so the learner needs a format-onboarding step first.",
         )
 
-    if weakest_required_prerequisite <= 1:
+    if weakest_required_prerequisite <= baseline_policy.fragile_prerequisite_threshold:
         return CurriculumPlacement(
             start_stage="foundation",
-            pace="slow" if fluency.score <= 1 else "moderate",
+            pace="slow" if fluency.score <= baseline_policy.fragile_prerequisite_threshold else "moderate",
             review_focus="prerequisite remediation",
             scaffolding="explicit guidance",
             rationale="The weakest required prerequisite is still fragile, so the plan should start with foundation work.",
         )
 
-    if weakest_required_prerequisite == 2:
-        if application_readiness.score <= 1 or misconception_profile.score >= 2:
+    if weakest_required_prerequisite == baseline_policy.bridge_prerequisite_threshold:
+        if (
+            application_readiness.score <= baseline_policy.fragile_prerequisite_threshold
+            or misconception_profile.score >= baseline_policy.targeted_misconception_threshold
+        ):
             return CurriculumPlacement(
                 start_stage="foundation-core boundary",
-                pace="moderate" if fluency.score >= 2 else "slow",
+                pace="moderate" if fluency.score >= baseline_policy.application_readiness_threshold else "slow",
                 review_focus="targeted remediation",
                 scaffolding="moderate scaffolding",
                 rationale=(
@@ -268,25 +281,48 @@ def _derive_curriculum_placement(
         return CurriculumPlacement(
             start_stage="core",
             pace="moderate",
-            review_focus="standard spaced review" if misconception_profile.score <= 1 else "targeted remediation",
-            scaffolding="normal scaffolding" if self_regulation.score >= 2 else "moderate scaffolding",
+            review_focus=(
+                "standard spaced review"
+                if misconception_profile.score <= baseline_policy.low_misconception_threshold
+                else "targeted remediation"
+            ),
+            scaffolding=(
+                "normal scaffolding"
+                if self_regulation.score >= baseline_policy.light_scaffolding_self_regulation_threshold
+                else "moderate scaffolding"
+            ),
             rationale="Required prerequisites are mostly workable, so the plan can start in core with targeted support.",
         )
 
-    if application_readiness.score >= 2 and fluency.score >= 2:
-        if application_readiness.score >= 3 and fluency.score >= 3 and misconception_profile.score <= 1:
+    if (
+        application_readiness.score >= baseline_policy.application_readiness_threshold
+        and fluency.score >= baseline_policy.application_readiness_threshold
+    ):
+        if (
+            application_readiness.score >= baseline_policy.strong_application_threshold
+            and fluency.score >= baseline_policy.strong_application_threshold
+            and misconception_profile.score <= baseline_policy.low_misconception_threshold
+        ):
             return CurriculumPlacement(
                 start_stage="application",
                 pace="fast",
                 review_focus="standard spaced review",
-                scaffolding="lighter scaffolding" if self_regulation.score >= 2 else "moderate scaffolding",
+                scaffolding=(
+                    "lighter scaffolding"
+                    if self_regulation.score >= baseline_policy.light_scaffolding_self_regulation_threshold
+                    else "moderate scaffolding"
+                ),
                 rationale="The learner is ready for transfer-heavy work, so the plan can begin at the application stage.",
             )
         return CurriculumPlacement(
             start_stage="core",
-            pace="moderate" if fluency.score == 2 else "fast",
+            pace="moderate" if fluency.score == baseline_policy.application_readiness_threshold else "fast",
             review_focus="standard spaced review",
-            scaffolding="lighter scaffolding" if self_regulation.score >= 2 else "moderate scaffolding",
+            scaffolding=(
+                "lighter scaffolding"
+                if self_regulation.score >= baseline_policy.light_scaffolding_self_regulation_threshold
+                else "moderate scaffolding"
+            ),
             rationale="Required prerequisites are strong enough to begin in core without over-revisiting basics.",
         )
 

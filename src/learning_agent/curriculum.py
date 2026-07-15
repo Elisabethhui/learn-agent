@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Literal, Sequence
 
+from .runtime_policy import LEARNING_RUNTIME_POLICY, CheckpointAssessment
 from .target_intake import BaselineVector, ClarificationRound, TargetClarifier, TargetClarificationResult
 
 
@@ -38,6 +39,7 @@ class CheckpointPlan:
     checkpoint_id: str
     stage_name: str
     pass_criteria: tuple[str, ...]
+    pass_thresholds: tuple[float, ...]
     remediation_before_rollback: bool
     rollback_order: str
     remediation_steps: tuple[str, ...]
@@ -47,6 +49,7 @@ class CheckpointPlan:
 class ReviewPlan:
     review_probe_id: str
     stage_name: str
+    cadence_days: int
     cadence: str
     scope: str
     max_prompts: int
@@ -231,8 +234,13 @@ class CurriculumOrchestrator:
                 checkpoint_id=f"{target_id.lower()}-checkpoint-{stage.order}",
                 stage_name=stage.name,
                 pass_criteria=("coverage", "understanding", "application"),
+                pass_thresholds=(
+                    LEARNING_RUNTIME_POLICY.checkpoint.coverage_threshold,
+                    LEARNING_RUNTIME_POLICY.checkpoint.understanding_threshold,
+                    LEARNING_RUNTIME_POLICY.checkpoint.application_threshold,
+                ),
                 remediation_before_rollback=True,
-                rollback_order="remediate-then-rollback",
+                rollback_order=LEARNING_RUNTIME_POLICY.checkpoint.rollback_order,
                 remediation_steps=(
                     "identify the gap",
                     "run remediation before rollback",
@@ -246,11 +254,12 @@ class CurriculumOrchestrator:
             ReviewPlan(
                 review_probe_id=f"{target_id.lower()}-review-{stage.order}",
                 stage_name=stage.name,
+                cadence_days=LEARNING_RUNTIME_POLICY.review_cadence_days_for_stage(stage.name),
                 cadence=self._review_cadence_for_stage(stage.name, baseline),
                 scope="lightweight review probe",
-                max_prompts=1,
-                feedback_mode="immediate",
-                full_retest=False,
+                max_prompts=LEARNING_RUNTIME_POLICY.review.max_prompts,
+                feedback_mode=LEARNING_RUNTIME_POLICY.review.feedback_mode,
+                full_retest=LEARNING_RUNTIME_POLICY.review.full_retest,
             )
             for stage in catalog
         )
@@ -305,16 +314,8 @@ class CurriculumOrchestrator:
             return "Application"
         return "Core"
 
-    def _review_cadence_for_stage(self, stage_name: str, baseline: BaselineVector) -> str:
-        if stage_name == "Foundation":
-            return "high-frequency review with immediate reinforcement"
-        if stage_name == "Core":
-            return "standard spaced review"
-        if stage_name == "Application":
-            return "adaptive review after transfer attempts"
-        if stage_name == "Reinforcement":
-            return "spaced reinforcement with targeted probes"
-        return "maintenance review with lightweight probes"
+    def _review_cadence_for_stage(self, stage_name: str, _baseline: BaselineVector) -> str:
+        return LEARNING_RUNTIME_POLICY.review_cadence_label_for_stage(stage_name)
 
 
 class CurriculumLifecycleStateMachine:
@@ -601,6 +602,14 @@ class CheckpointLoop:
             requires_remediation=True,
             rollback_allowed=False,
             rollback_order=checkpoint_plan.rollback_order,
+        )
+
+    def checkpoint_passes(self, checkpoint_plan: CheckpointPlan, assessment: CheckpointAssessment) -> bool:
+        required = dict(zip(checkpoint_plan.pass_criteria, checkpoint_plan.pass_thresholds))
+        return (
+            assessment.coverage >= required["coverage"]
+            and assessment.understanding >= required["understanding"]
+            and assessment.application >= required["application"]
         )
 
     def build_review_probe(self, review_plan: ReviewPlan) -> ReviewProbeExecution:

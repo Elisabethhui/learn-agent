@@ -186,6 +186,28 @@ These definitions exist to keep the knowledge model stable. The same words shoul
 | Trace | system-internal | retain then archive | none | none | append-only observability history |
 | Version history | user-auditable | retain | current version pointer | none | keep the full line of versions |
 
+### 3.17 Frozen runtime defaults
+- Confirmed: the runtime defaults that influence judgment are frozen so implementation and tests share one source of truth.
+- Default: keep the defaults stable unless a new product decision changes them explicitly.
+- Default: allow deployment tuning only where the policy is explicitly marked configurable.
+
+| Area | Default | Configurable? | Trigger and fallback |
+|---|---|---|---|
+| Target clarification rounds | 5 | No | After 5 unclear rounds, fall back to 2-3 candidates and recommend one |
+| Candidate fallback confidence | 0.66 / 0.55 / 0.44 | No | Rank fallback candidates from most to least executable |
+| Conflict confidence threshold | 0.70 | Yes | Below this, handle the conflict recommendation-first |
+| Conflict escalation threshold | 0.60 | Yes | Below this, or on repeated/high-risk conflicts, escalate to the user |
+| Review cadence | 1 / 3 / 2 / 7 / 14 days by stage | Yes | Foundation / Core / Application / Reinforcement / Review |
+| Review probe size | 1 prompt, immediate feedback, no full retest | No | Keep review lightweight |
+| Memory decay windows | 24h / 48h / 7d / 90d / none | Yes | Short-term expires quickly; long-term soft-decays without auto-expiry |
+| Memory promotion validation | 2 validations | No | Promote only after repeated validation or user confirmation |
+| Checkpoint thresholds | 0.80 / 0.75 / 0.70 | Yes | Coverage, understanding, and application must all pass |
+| Checkpoint rollback order | remediation before rollback | No | Retry only after remediation succeeds |
+
+- `No` means a stable constant in product behavior.
+- `Yes` means a tunable default, but the value above is the frozen baseline for this repo.
+- Long-term memory has no default hard expiration.
+
 ## 4. Default Recommendation Table
 
 | Area | Recommended Default | Why |
