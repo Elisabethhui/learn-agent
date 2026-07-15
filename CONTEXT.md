@@ -24,6 +24,7 @@ Supported source material formats include PDF, images, scanned documents, and we
 The learner's starting-point assessment.
 
 This captures current knowledge, prior experience, strengths, weak points, and constraints relevant to the target.
+It has a stable `baseline_id` so curriculum versions and evaluation traces can reference the same diagnostic snapshot without conflating it with the target.
 
 ### Curriculum
 The overall learning plan for reaching the target.
@@ -64,14 +65,17 @@ The storage contract for the knowledge base is:
 Vault layout:
 
 - `vault/00-inbox/` for incoming material awaiting routing.
-- `vault/10-raw/` for immutable source payloads.
-- `vault/20-draft/` for lightweight extracted learning artifacts.
-- `vault/30-canonical/` for stable reusable knowledge.
-- `vault/40-memory/short-term/` for transient session memory.
-- `vault/50-memory/long-term/` for durable learner memory.
-- `vault/60-provenance/` for contribution and conflict records.
-- `vault/70-runtime/events/` for JSONL execution logs.
-- `vault/80-index/sqlite/` for SQLite caches.
+- `vault/01-targets/active/` and `vault/01-targets/archived/` for target records.
+- `vault/02-baseline/` for baseline profiles.
+- `vault/03-draft/` for lightweight extracted learning artifacts.
+- `vault/04-canonical/` for stable reusable knowledge.
+- `vault/05-curriculum/active/`, `paused/`, `completed/`, `abandoned/`, `archived/` for curriculum lifecycle records.
+- `vault/06-memory/short-term/` and `vault/06-memory/long-term/` for learner memory.
+- `vault/07-sources/raw/`, `normalized/`, `external/` for source payloads and derived source artifacts.
+- `vault/08-contribution-graph/` for contribution lineage records.
+- `vault/09-events/` for JSONL execution logs.
+- `vault/10-index/` for SQLite caches.
+- `vault/99-archive/` and `vault/99-trash/` for final content movement.
 
 ### Raw Zone
 The storage layer for original source material with minimal processing.
@@ -204,6 +208,7 @@ The minimum condition required for a learning unit to count as completed.
 
 ### Baseline Profile
 The learner's starting-point assessment used to adapt planning, pacing, and remediation.
+The implementation treats this as a versioned record with its own `baseline_id`, so evaluation and curriculum history can compare against the same diagnostic snapshot over time.
 
 ### Baseline Assessment
 The process of generating the baseline profile before curriculum planning begins.
@@ -224,7 +229,8 @@ The retention, deletion, export, and migration rules that govern source material
 The set of active, branch, paused, archived, or completed learning targets managed by the system.
 
 ### Curriculum State
-The lifecycle state of a learning plan, such as active, paused, completed, abandoned, or archived.
+The lifecycle state of a learning plan, such as draft, active, paused, completed, abandoned, or archived.
+Lifecycle transitions are tracked separately from curriculum version history, so revision history and operational state do not overwrite each other.
 
 ### Authorization Scope
 The permissions the user grants the system over uploaded material and derived knowledge, including whether it may be retained, transformed, or reused.
@@ -261,6 +267,7 @@ A single immutable record describing one external retrieval contribution, includ
 
 ### Contribution Graph
 The versioned graph of source contributions and their dependencies, used to promote, detach, or recompute derived knowledge safely.
+The current implementation also keeps enough history to compute a diff, promote a version, roll back to a prior version, and restore a detached contribution without losing provenance.
 
 ### Promotion
 The process of moving a contribution or draft into a more stable knowledge layer.

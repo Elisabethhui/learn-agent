@@ -86,6 +86,7 @@ class TargetIntakeTest(unittest.TestCase):
 
     def test_baseline_vector_is_a_diagnostic_profile_not_a_single_score(self) -> None:
         vector = build_baseline_vector(
+            baseline_id="baseline-01",
             target_id="target-01",
             prerequisites=(
                 PrerequisiteSignal(
@@ -121,6 +122,7 @@ class TargetIntakeTest(unittest.TestCase):
 
         self.assertIsInstance(vector, BaselineVector)
         self.assertFalse(hasattr(vector, "overall_score"))
+        self.assertEqual(vector.baseline_id, "baseline-01")
         self.assertEqual(vector.weakest_required_prerequisite_score(), 1)
         self.assertEqual(vector.curriculum_placement.start_stage, "foundation")
         self.assertIn("weakest required prerequisite", vector.curriculum_placement.rationale)
@@ -137,6 +139,7 @@ class TargetIntakeTest(unittest.TestCase):
 
     def test_baseline_vector_advances_when_required_prerequisites_are_strong(self) -> None:
         vector = build_baseline_vector(
+            baseline_id="baseline-02",
             target_id="target-02",
             prerequisites=(
                 PrerequisiteSignal(

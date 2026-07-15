@@ -9,14 +9,29 @@ from typing import Mapping
 
 class StorageZone(Enum):
     INBOX = "00-inbox"
-    RAW = "10-raw"
-    DRAFT = "20-draft"
-    CANONICAL = "30-canonical"
-    SHORT_TERM_MEMORY = "40-memory/short-term"
-    LONG_TERM_MEMORY = "50-memory/long-term"
-    PROVENANCE = "60-provenance"
-    RUNTIME_LOGS = "70-runtime/events"
-    INDEXES = "80-index/sqlite"
+    TARGETS_ACTIVE = "01-targets/active"
+    TARGETS_ARCHIVED = "01-targets/archived"
+    BASELINE = "02-baseline"
+    DRAFT = "03-draft"
+    CANONICAL = "04-canonical"
+    CURRICULUM_ACTIVE = "05-curriculum/active"
+    CURRICULUM_PAUSED = "05-curriculum/paused"
+    CURRICULUM_COMPLETED = "05-curriculum/completed"
+    CURRICULUM_ABANDONED = "05-curriculum/abandoned"
+    CURRICULUM_ARCHIVED = "05-curriculum/archived"
+    SHORT_TERM_MEMORY = "06-memory/short-term"
+    LONG_TERM_MEMORY = "06-memory/long-term"
+    SOURCES_RAW = "07-sources/raw"
+    RAW = "07-sources/raw"
+    SOURCES_NORMALIZED = "07-sources/normalized"
+    SOURCES_EXTERNAL = "07-sources/external"
+    CONTRIBUTION_GRAPH = "08-contribution-graph"
+    PROVENANCE = "08-contribution-graph"
+    EVENTS = "09-events"
+    RUNTIME_LOGS = "09-events"
+    INDEXES = "10-index"
+    ARCHIVE = "99-archive"
+    TRASH = "99-trash"
 
     @property
     def relative_path(self) -> Path:
@@ -51,12 +66,15 @@ class StorageContract:
         return cls(
             markdown_frontmatter_keys=(
                 "id",
-                "kind",
+                "type",
                 "version",
+                "status",
                 "created_at",
                 "updated_at",
                 "source_refs",
-                "status",
+                "parent_id",
+                "tags",
+                "confidence",
             ),
             naming_conventions=NamingConventions(
                 identifier="opaque lowercase ids; no semantic meaning in filenames",
@@ -121,11 +139,17 @@ class VaultLayout:
 
     def raw_payload_path(self, source_material_id: str, content_hash: str, suffix: str) -> Path:
         normalized_suffix = suffix if suffix.startswith(".") else f".{suffix}"
-        return self.zone_path(StorageZone.RAW) / source_material_id / f"{content_hash}{normalized_suffix}"
+        return self.zone_path(StorageZone.SOURCES_RAW) / source_material_id / f"{content_hash}{normalized_suffix}"
+
+    def normalized_source_path(self, source_material_id: str, note_id: str) -> Path:
+        return self.zone_path(StorageZone.SOURCES_NORMALIZED) / source_material_id / f"{note_id}.md"
+
+    def external_source_path(self, source_material_id: str, note_id: str) -> Path:
+        return self.zone_path(StorageZone.SOURCES_EXTERNAL) / source_material_id / f"{note_id}.md"
 
     def jsonl_path(self, stream_name: str, day: str | date | datetime) -> Path:
         normalized_day = self._normalize_day(day)
-        return self.zone_path(StorageZone.RUNTIME_LOGS) / stream_name / f"{normalized_day}.jsonl"
+        return self.zone_path(StorageZone.EVENTS) / stream_name / f"{normalized_day}.jsonl"
 
     def sqlite_index_path(self, index_name: str) -> Path:
         return self.zone_path(StorageZone.INDEXES) / f"{index_name}.sqlite3"
@@ -138,13 +162,28 @@ class VaultLayout:
         zone_map = {
             "inbox": StorageZone.INBOX,
             "raw": StorageZone.RAW,
+            "targets-active": StorageZone.TARGETS_ACTIVE,
+            "targets-archived": StorageZone.TARGETS_ARCHIVED,
+            "baseline": StorageZone.BASELINE,
             "draft": StorageZone.DRAFT,
             "canonical": StorageZone.CANONICAL,
+            "curriculum-active": StorageZone.CURRICULUM_ACTIVE,
+            "curriculum-paused": StorageZone.CURRICULUM_PAUSED,
+            "curriculum-completed": StorageZone.CURRICULUM_COMPLETED,
+            "curriculum-abandoned": StorageZone.CURRICULUM_ABANDONED,
+            "curriculum-archived": StorageZone.CURRICULUM_ARCHIVED,
             "short-term-memory": StorageZone.SHORT_TERM_MEMORY,
             "long-term-memory": StorageZone.LONG_TERM_MEMORY,
+            "sources-raw": StorageZone.SOURCES_RAW,
+            "sources-normalized": StorageZone.SOURCES_NORMALIZED,
+            "sources-external": StorageZone.SOURCES_EXTERNAL,
+            "contribution-graph": StorageZone.CONTRIBUTION_GRAPH,
             "provenance": StorageZone.PROVENANCE,
+            "events": StorageZone.EVENTS,
             "runtime-logs": StorageZone.RUNTIME_LOGS,
             "indexes": StorageZone.INDEXES,
+            "archive": StorageZone.ARCHIVE,
+            "trash": StorageZone.TRASH,
         }
         try:
             return self.zone_path(zone_map[zone_name])

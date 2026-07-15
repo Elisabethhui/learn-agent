@@ -29,7 +29,7 @@ class SourceProvenanceTest(unittest.TestCase):
 
         self.assertEqual(material.source_material_id, "src-01")
         self.assertEqual(material.source_type, "pdf")
-        self.assertEqual(material.raw_location, Path("/vault/10-raw/src-01/sha256-acde1234.pdf"))
+        self.assertEqual(material.raw_location, Path("/vault/07-sources/raw/src-01/sha256-acde1234.pdf"))
         self.assertEqual(material.ingest_status, "ingested")
         self.assertEqual(material.authorization_scope, ("retain", "transform"))
 
@@ -85,6 +85,45 @@ class SourceProvenanceTest(unittest.TestCase):
         self.assertFalse(graph.node("contrib-root").recompute_flag)
         self.assertEqual(graph.node("contrib-child").status, "recompute_pending")
         self.assertTrue(graph.node("contrib-child").recompute_flag)
+
+        promote_diff = graph.promote("contrib-root")
+        self.assertEqual(promote_diff.operation, "promote")
+        self.assertEqual(graph.node("contrib-root").status, "promoted")
+        self.assertEqual(graph.node("contrib-root").contribution.version, 4)
+        self.assertEqual(graph.node("contrib-root").contribution.supersedes_contribution_id, "contrib-root:v3")
+
+        restore_diff = graph.restore("contrib-root")
+        self.assertEqual(restore_diff.operation, "restore")
+        self.assertEqual(graph.node("contrib-root").status, "attached")
+        self.assertEqual(graph.node("contrib-root").contribution.detach_state, "restored")
+        self.assertEqual(graph.node("contrib-root").contribution.version, 5)
+        self.assertEqual(graph.node("contrib-root").contribution.supersedes_contribution_id, "contrib-root:v4")
+
+        rollback_diff = graph.rollback("contrib-root")
+        self.assertEqual(rollback_diff.operation, "rollback")
+        self.assertEqual(graph.node("contrib-root").contribution.version, 6)
+        diff = graph.diff("contrib-root")
+        self.assertEqual(diff.operation, "diff")
+        self.assertTrue(diff.summary)
+
+    def test_diff_requires_at_least_two_versions(self) -> None:
+        graph = ContributionGraph()
+        timestamp = datetime(2026, 7, 15, tzinfo=timezone.utc)
+        graph.attach(
+            ContributionRecord(
+                contribution_id="contrib-single",
+                source_material_id="src-01",
+                plugin_id="web-fetch",
+                plugin_version="1.0.0",
+                retrieved_at=timestamp,
+                confidence=0.9,
+                transformation_lineage=("fetch",),
+                derived_entry_ids=("draft-1",),
+            )
+        )
+
+        with self.assertRaises(ValueError):
+            graph.diff("contrib-single")
 
     def test_conflict_record_prefers_user_choice_over_external_recommendation(self) -> None:
         record = ConflictRecord(

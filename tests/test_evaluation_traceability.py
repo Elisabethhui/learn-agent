@@ -79,6 +79,38 @@ class EvaluationTraceabilityHarnessTest(unittest.TestCase):
             ("mastery detection", "false pass rate", "false fail rate"),
         )
 
+    def test_replay_reads_runtime_jsonl_and_version_history(self) -> None:
+        harness = EvaluationHarness()
+
+        snapshot = harness.replay(
+            runtime_jsonl=(
+                '{"event_type":"transition","curriculum_id":"curriculum-01"}',
+                '{"type":"promotion","contribution_id":"contrib-01"}',
+            ),
+            provenance_records=(
+                {"contribution_id": "contrib-01"},
+                {"contribution_id": "contrib-02", "supersedes_contribution_id": "contrib-01"},
+            ),
+            version_history=(
+                {"version_id": "curriculum-01-v1", "status": "active"},
+                {"version_id": "curriculum-01-v2", "status": "paused"},
+            ),
+        )
+
+        self.assertEqual(snapshot.runtime_event_count, 2)
+        self.assertEqual(snapshot.provenance_record_count, 2)
+        self.assertEqual(snapshot.version_history_count, 2)
+        self.assertEqual(snapshot.runtime_event_types, ("transition", "promotion"))
+        self.assertEqual(snapshot.provenance_chain_ids, ("contrib-01", "contrib-02"))
+        self.assertEqual(snapshot.version_history_states, ("active", "paused"))
+        self.assertEqual(snapshot.latest_version_id, "curriculum-01-v2")
+        self.assertTrue(snapshot.provenance_chain_valid)
+        self.assertTrue(snapshot.state_reconstruction_valid)
+        self.assertEqual(
+            snapshot.replay_order,
+            ("structured traces", "provenance chain", "version history", "state reconstruction"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

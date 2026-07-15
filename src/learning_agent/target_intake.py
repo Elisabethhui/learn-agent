@@ -159,6 +159,7 @@ class CurriculumPlacement:
 
 @dataclass(frozen=True)
 class BaselineVector:
+    baseline_id: str
     target_id: str
     prerequisites: tuple[PrerequisiteSignal, ...]
     misconception_profile: BaselineDimensionSignal
@@ -191,6 +192,7 @@ class BaselineVector:
 
 def build_baseline_vector(
     *,
+    baseline_id: str,
     target_id: str,
     prerequisites: Sequence[PrerequisiteSignal],
     misconception_profile: BaselineDimensionSignal,
@@ -209,6 +211,7 @@ def build_baseline_vector(
         representation_tool_familiarity=representation_tool_familiarity,
     )
     return BaselineVector(
+        baseline_id=baseline_id,
         target_id=target_id,
         prerequisites=prerequisite_tuple,
         misconception_profile=misconception_profile,

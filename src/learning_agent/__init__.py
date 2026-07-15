@@ -9,6 +9,7 @@ from .storage_contract import (
 from .provenance import (
     ConflictRecord,
     ContributionGraph,
+    ContributionDiff,
     ContributionGraphNode,
     ContributionRecord,
     SourceIntake,
@@ -31,6 +32,9 @@ from .curriculum import (
     CheckpointExecution,
     CheckpointLoop,
     CheckpointPlan,
+    CurriculumLifecycleEvent,
+    CurriculumLifecycleStateMachine,
+    CurriculumLifecycleTransition,
     CurriculumVersion,
     CurriculumVersionStateChange,
     CurriculumOrchestrator,
@@ -49,6 +53,7 @@ from .curriculum import (
 )
 from .memory_governance import MemoryDecision, MemoryEntry, MemoryGovernanceStore, MemoryProposal
 from .evaluation import BenchmarkLayer, EvaluationBlueprint, EvaluationHarness, TraceReplayContract
+from .evaluation import TraceReplaySnapshot
 
 __all__ = [
     "AdjustmentRule",
@@ -56,8 +61,12 @@ __all__ = [
     "CheckpointExecution",
     "CheckpointLoop",
     "CheckpointPlan",
+    "CurriculumLifecycleEvent",
+    "CurriculumLifecycleStateMachine",
+    "CurriculumLifecycleTransition",
     "ConflictRecord",
     "ContributionGraph",
+    "ContributionDiff",
     "ContributionGraphNode",
     "ContributionRecord",
     "CurriculumVersion",
@@ -100,4 +109,5 @@ __all__ = [
     "build_vault_layout",
     "build_baseline_vector",
     "TraceReplayContract",
+    "TraceReplaySnapshot",
 ]

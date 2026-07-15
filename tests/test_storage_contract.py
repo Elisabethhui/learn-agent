@@ -15,18 +15,21 @@ class StorageContractTest(unittest.TestCase):
         layout = build_vault_layout(Path("/vault"))
 
         self.assertEqual(layout.zone_path(StorageZone.INBOX), Path("/vault/00-inbox"))
-        self.assertEqual(layout.zone_path(StorageZone.RAW), Path("/vault/10-raw"))
-        self.assertEqual(layout.zone_path(StorageZone.DRAFT), Path("/vault/20-draft"))
-        self.assertEqual(layout.zone_path(StorageZone.CANONICAL), Path("/vault/30-canonical"))
+        self.assertEqual(layout.zone_path(StorageZone.TARGETS_ACTIVE), Path("/vault/01-targets/active"))
+        self.assertEqual(layout.zone_path(StorageZone.BASELINE), Path("/vault/02-baseline"))
+        self.assertEqual(layout.zone_path(StorageZone.DRAFT), Path("/vault/03-draft"))
+        self.assertEqual(layout.zone_path(StorageZone.CANONICAL), Path("/vault/04-canonical"))
+        self.assertEqual(layout.zone_path(StorageZone.CURRICULUM_ACTIVE), Path("/vault/05-curriculum/active"))
         self.assertEqual(
-            layout.zone_path(StorageZone.SHORT_TERM_MEMORY), Path("/vault/40-memory/short-term")
+            layout.zone_path(StorageZone.SHORT_TERM_MEMORY), Path("/vault/06-memory/short-term")
         )
         self.assertEqual(
-            layout.zone_path(StorageZone.LONG_TERM_MEMORY), Path("/vault/50-memory/long-term")
+            layout.zone_path(StorageZone.LONG_TERM_MEMORY), Path("/vault/06-memory/long-term")
         )
-        self.assertEqual(layout.zone_path(StorageZone.PROVENANCE), Path("/vault/60-provenance"))
-        self.assertEqual(layout.zone_path(StorageZone.RUNTIME_LOGS), Path("/vault/70-runtime/events"))
-        self.assertEqual(layout.zone_path(StorageZone.INDEXES), Path("/vault/80-index/sqlite"))
+        self.assertEqual(layout.zone_path(StorageZone.SOURCES_RAW), Path("/vault/07-sources/raw"))
+        self.assertEqual(layout.zone_path(StorageZone.CONTRIBUTION_GRAPH), Path("/vault/08-contribution-graph"))
+        self.assertEqual(layout.zone_path(StorageZone.EVENTS), Path("/vault/09-events"))
+        self.assertEqual(layout.zone_path(StorageZone.INDEXES), Path("/vault/10-index"))
 
     def test_markdown_paths_are_versioned_by_filename_and_use_frontmatter_keys(self) -> None:
         contract = StorageContract.default()
@@ -36,12 +39,15 @@ class StorageContractTest(unittest.TestCase):
             contract.markdown_frontmatter_keys,
             (
                 "id",
-                "kind",
+                "type",
                 "version",
+                "status",
                 "created_at",
                 "updated_at",
                 "source_refs",
-                "status",
+                "parent_id",
+                "tags",
+                "confidence",
             ),
         )
         self.assertEqual(
@@ -63,11 +69,11 @@ class StorageContractTest(unittest.TestCase):
 
         self.assertEqual(
             layout.markdown_path("draft", "knowledge-point", "kp-01", version=2),
-            Path("/vault/20-draft/knowledge-point/kp-01--v2.md"),
+            Path("/vault/03-draft/knowledge-point/kp-01--v2.md"),
         )
         self.assertEqual(
             layout.markdown_path("canonical", "conflict-record", "conflict-9"),
-            Path("/vault/30-canonical/conflict-record/conflict-9.md"),
+            Path("/vault/04-canonical/conflict-record/conflict-9.md"),
         )
 
     def test_jsonl_sqlite_and_raw_payload_paths_are_not_interchangeable(self) -> None:
@@ -75,15 +81,15 @@ class StorageContractTest(unittest.TestCase):
 
         self.assertEqual(
             layout.jsonl_path("execution-trace", "2026-07-15"),
-            Path("/vault/70-runtime/events/execution-trace/2026-07-15.jsonl"),
+            Path("/vault/09-events/execution-trace/2026-07-15.jsonl"),
         )
         self.assertEqual(
             layout.sqlite_index_path("knowledge-index"),
-            Path("/vault/80-index/sqlite/knowledge-index.sqlite3"),
+            Path("/vault/10-index/knowledge-index.sqlite3"),
         )
         self.assertEqual(
             layout.raw_payload_path("src-01", "sha256-acde1234", ".pdf"),
-            Path("/vault/10-raw/src-01/sha256-acde1234.pdf"),
+            Path("/vault/07-sources/raw/src-01/sha256-acde1234.pdf"),
         )
 
     def test_storage_permissions_are_explicit_and_role_scoped(self) -> None:
