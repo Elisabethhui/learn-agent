@@ -31,6 +31,92 @@ class RuntimePolicyTest(unittest.TestCase):
         self.assertEqual(policy.checkpoint.application_threshold, 0.70)
         self.assertEqual(policy.checkpoint.remediation_retry_limit, 1)
 
+    def test_frozen_token_budgets_cover_core_learning_steps_and_fallbacks(self) -> None:
+        policy = LEARNING_RUNTIME_POLICY
+
+        self.assertEqual(
+            policy.token_budget_summary(),
+            {
+                "source_intake_max_tokens": 0,
+                "extraction_max_tokens": 2048,
+                "summarization_max_tokens": 1024,
+                "draft_assembly_max_tokens": 1536,
+                "review_probe_max_tokens": 256,
+                "evaluation_max_tokens": 768,
+            },
+        )
+        self.assertEqual(
+            policy.token_budget_priority_summary(),
+            {
+                "token_saving_priority_steps": ("source intake", "review probe", "evaluation"),
+                "quality_first_priority_steps": ("extraction", "summarization", "draft assembly"),
+            },
+        )
+
+        source_intake = policy.token_budget.profile_for_step("source intake")
+        extraction = policy.token_budget.profile_for_step("extraction")
+        summarization = policy.token_budget.profile_for_step("summarization")
+        draft_assembly = policy.token_budget.profile_for_step("draft assembly")
+        draft_assembly_alias = policy.token_budget.profile_for_step("draft_assembly")
+        review_probe = policy.token_budget.profile_for_step("review probe")
+        evaluation = policy.token_budget.profile_for_step("evaluation")
+
+        self.assertEqual(source_intake.max_tokens, 0)
+        self.assertEqual(source_intake.priority, "token_saving")
+        self.assertEqual(source_intake.backend_call_mode, "metadata-only intake")
+        self.assertEqual(source_intake.ui_behavior, "show routing-only intake state")
+        self.assertEqual(
+            source_intake.fallback_strategy,
+            "route without generation and defer any analysis to extraction",
+        )
+
+        self.assertEqual(extraction.max_tokens, 2048)
+        self.assertEqual(extraction.priority, "quality_first")
+        self.assertEqual(extraction.backend_call_mode, "chunked extraction")
+        self.assertEqual(extraction.ui_behavior, "surface partial extraction status")
+        self.assertEqual(extraction.fallback_strategy, "extract chunk by chunk and mark the result partial")
+
+        self.assertEqual(summarization.max_tokens, 1024)
+        self.assertEqual(summarization.priority, "quality_first")
+        self.assertEqual(summarization.backend_call_mode, "compressed summary")
+        self.assertEqual(summarization.ui_behavior, "show compressed-summary status")
+        self.assertEqual(
+            summarization.fallback_strategy,
+            "collapse to bullet points and preserve citations",
+        )
+
+        self.assertEqual(draft_assembly.max_tokens, 1536)
+        self.assertEqual(draft_assembly.priority, "quality_first")
+        self.assertEqual(draft_assembly.backend_call_mode, "skeleton assembly")
+        self.assertEqual(draft_assembly.ui_behavior, "surface draft-skeleton status")
+        self.assertEqual(
+            draft_assembly.fallback_strategy,
+            "emit knowledge-point skeletons and defer canonical rewriting",
+        )
+        self.assertEqual(draft_assembly_alias.max_tokens, draft_assembly.max_tokens)
+        self.assertEqual(draft_assembly_alias.priority, draft_assembly.priority)
+
+        self.assertEqual(review_probe.max_tokens, 256)
+        self.assertEqual(review_probe.priority, "token_saving")
+        self.assertEqual(review_probe.backend_call_mode, "single probe")
+        self.assertEqual(review_probe.ui_behavior, "keep the probe lightweight and immediate")
+        self.assertEqual(
+            review_probe.fallback_strategy,
+            "ask one short question with immediate feedback and no full retest",
+        )
+
+        self.assertEqual(evaluation.max_tokens, 768)
+        self.assertEqual(evaluation.priority, "token_saving")
+        self.assertEqual(evaluation.backend_call_mode, "sampled evaluation")
+        self.assertEqual(
+            evaluation.ui_behavior,
+            "label sampled evaluation and avoid exhaustive checks",
+        )
+        self.assertEqual(
+            evaluation.fallback_strategy,
+            "sample traces and skip exhaustive benchmark expansion",
+        )
+
     def test_policy_helpers_drive_conflict_and_checkpoint_decisions(self) -> None:
         policy = LEARNING_RUNTIME_POLICY
 

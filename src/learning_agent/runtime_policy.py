@@ -5,6 +5,133 @@ from typing import Mapping, Literal
 
 
 RiskLevel = Literal["low", "medium", "high"]
+TokenBudgetPriority = Literal["token_saving", "quality_first"]
+
+
+@dataclass(frozen=True)
+class TokenBudgetProfile:
+    step_name: str
+    max_tokens: int
+    priority: TokenBudgetPriority
+    backend_call_mode: str
+    ui_behavior: str
+    fallback_strategy: str
+
+
+@dataclass(frozen=True)
+class TokenBudgetPolicy:
+    source_intake_max_tokens: int = 0
+    extraction_max_tokens: int = 2048
+    summarization_max_tokens: int = 1024
+    draft_assembly_max_tokens: int = 1536
+    review_probe_max_tokens: int = 256
+    evaluation_max_tokens: int = 768
+    token_saving_priority_steps: tuple[str, ...] = ("source intake", "review probe", "evaluation")
+    quality_first_priority_steps: tuple[str, ...] = ("extraction", "summarization", "draft assembly")
+
+    def max_tokens_for_step(self, step_name: str) -> int:
+        return self.profile_for_step(step_name).max_tokens
+
+    def priority_for_step(self, step_name: str) -> TokenBudgetPriority:
+        normalized_step = self._normalize_step_name(step_name)
+        return self._priority_for_normalized_step(normalized_step)
+
+    def backend_call_mode_for_step(self, step_name: str) -> str:
+        return self.profile_for_step(step_name).backend_call_mode
+
+    def ui_behavior_for_step(self, step_name: str) -> str:
+        return self.profile_for_step(step_name).ui_behavior
+
+    def fallback_strategy_for_step(self, step_name: str) -> str:
+        return self.profile_for_step(step_name).fallback_strategy
+
+    def profile_for_step(self, step_name: str) -> TokenBudgetProfile:
+        normalized_step = self._normalize_step_name(step_name)
+        priority = self._priority_for_normalized_step(normalized_step)
+        profiles = {
+            "source intake": TokenBudgetProfile(
+                step_name=normalized_step,
+                max_tokens=self.source_intake_max_tokens,
+                priority=priority,
+                backend_call_mode="metadata-only intake",
+                ui_behavior="show routing-only intake state",
+                fallback_strategy="route without generation and defer any analysis to extraction",
+            ),
+            "extraction": TokenBudgetProfile(
+                step_name=normalized_step,
+                max_tokens=self.extraction_max_tokens,
+                priority=priority,
+                backend_call_mode="chunked extraction",
+                ui_behavior="surface partial extraction status",
+                fallback_strategy="extract chunk by chunk and mark the result partial",
+            ),
+            "summarization": TokenBudgetProfile(
+                step_name=normalized_step,
+                max_tokens=self.summarization_max_tokens,
+                priority=priority,
+                backend_call_mode="compressed summary",
+                ui_behavior="show compressed-summary status",
+                fallback_strategy="collapse to bullet points and preserve citations",
+            ),
+            "draft assembly": TokenBudgetProfile(
+                step_name=normalized_step,
+                max_tokens=self.draft_assembly_max_tokens,
+                priority=priority,
+                backend_call_mode="skeleton assembly",
+                ui_behavior="surface draft-skeleton status",
+                fallback_strategy="emit knowledge-point skeletons and defer canonical rewriting",
+            ),
+            "review probe": TokenBudgetProfile(
+                step_name=normalized_step,
+                max_tokens=self.review_probe_max_tokens,
+                priority=priority,
+                backend_call_mode="single probe",
+                ui_behavior="keep the probe lightweight and immediate",
+                fallback_strategy="ask one short question with immediate feedback and no full retest",
+            ),
+            "evaluation": TokenBudgetProfile(
+                step_name=normalized_step,
+                max_tokens=self.evaluation_max_tokens,
+                priority=priority,
+                backend_call_mode="sampled evaluation",
+                ui_behavior="label sampled evaluation and avoid exhaustive checks",
+                fallback_strategy="sample traces and skip exhaustive benchmark expansion",
+            ),
+        }
+        try:
+            return profiles[normalized_step]
+        except KeyError as error:
+            raise KeyError(f"unknown token budget step: {step_name}") from error
+
+    def summary(self) -> Mapping[str, int]:
+        return {
+            "source_intake_max_tokens": self.source_intake_max_tokens,
+            "extraction_max_tokens": self.extraction_max_tokens,
+            "summarization_max_tokens": self.summarization_max_tokens,
+            "draft_assembly_max_tokens": self.draft_assembly_max_tokens,
+            "review_probe_max_tokens": self.review_probe_max_tokens,
+            "evaluation_max_tokens": self.evaluation_max_tokens,
+        }
+
+    @staticmethod
+    def _normalize_step_name(step_name: str) -> str:
+        normalized_step = step_name.strip().lower()
+        aliases = {
+            "source_intake": "source intake",
+            "source-intake": "source intake",
+            "draft-assembly": "draft assembly",
+            "draft_assembly": "draft assembly",
+            "review_probe": "review probe",
+            "review-probe": "review probe",
+        }
+        return aliases.get(normalized_step, normalized_step)
+
+    def _priority_for_normalized_step(self, normalized_step: str) -> TokenBudgetPriority:
+        if normalized_step in self.token_saving_priority_steps:
+            return "token_saving"
+        if normalized_step in self.quality_first_priority_steps:
+            return "quality_first"
+        raise KeyError(f"unknown token budget step: {normalized_step}")
 
 
 @dataclass(frozen=True)
@@ -128,6 +255,7 @@ class LearningRuntimePolicy:
     clarification: TargetClarificationPolicy = field(default_factory=TargetClarificationPolicy)
     baseline: BaselinePlacementPolicy = field(default_factory=BaselinePlacementPolicy)
     conflict: ConflictPolicy = field(default_factory=ConflictPolicy)
+    token_budget: TokenBudgetPolicy = field(default_factory=TokenBudgetPolicy)
     review: ReviewPolicy = field(
         default_factory=lambda: ReviewPolicy(
             cadence_days_by_stage=tuple(default.cadence_days for _, default in REVIEW_STAGE_DEFAULTS)
@@ -206,6 +334,15 @@ class LearningRuntimePolicy:
             "long_term_soft_decay_days": self.memory.long_term_soft_decay_days,
             "long_term_expiration_days": self.memory.long_term_expiration_days,
             "validation_count_for_promotion": self.memory.validation_count_for_promotion,
+        }
+
+    def token_budget_summary(self) -> Mapping[str, int]:
+        return self.token_budget.summary()
+
+    def token_budget_priority_summary(self) -> Mapping[str, tuple[str, ...]]:
+        return {
+            "token_saving_priority_steps": self.token_budget.token_saving_priority_steps,
+            "quality_first_priority_steps": self.token_budget.quality_first_priority_steps,
         }
 
     def short_term_memory_is_expired(self, age_hours: int) -> bool:

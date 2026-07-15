@@ -674,15 +674,31 @@ Rollback chooses the nearest prior version whose provenance is still valid.
 | Detach / rollback mechanics | source plugin interface, diff format, storage format |
 | Canonical entry diff format | storage format, curriculum state machine, detach / rollback |
 
-## 10. Open Questions
+## 10. Token Budget Policy
+
+- Confirmed: token budgets are frozen per phase so implementation can enforce cost ceilings consistently.
+- Confirmed: source intake, review probe, and evaluation are token-saving steps.
+- Confirmed: extraction, summarization, and draft assembly are quality-first steps.
+- Default: when a budget is exhausted, downgrade to the listed fallback instead of silently increasing the call size.
+- Default: UI should surface the downgraded state so partial extraction, compressed summary, lightweight probe, and sampled evaluation remain visible in the runtime shell.
+
+| Area | Default | Configurable? | Trigger and fallback |
+|---|---|---|---|
+| Source intake | 0 tokens | No | Metadata-only intake; do not spend model tokens on routing or validation |
+| Extraction | 2048 tokens | Yes | Chunk-by-chunk extraction; preserve raw payload and mark the result partial if needed |
+| Summarization | 1024 tokens | Yes | Compress to bullet points; preserve citations and avoid cross-source synthesis when constrained |
+| Draft assembly | 1536 tokens | Yes | Emit knowledge-point skeletons; defer canonical rewriting when the budget is tight |
+| Review probe | 256 tokens | No | Ask one short question with immediate feedback and no full retest |
+| Evaluation | 768 tokens | Yes | Run sampled trace-based evaluation and skip exhaustive benchmark expansion |
+
+## 11. Open Questions
 
 These remain open because they affect engineering detail but not the high-level shape.
 
 - Exact numeric thresholds for confidence and conflict escalation.
-- Exact token budgets for extraction, summarization, and review.
 - Exact benchmark set for evaluation corpus composition.
 
-## 11. Prototype Findings
+## 12. Prototype Findings
 
 The throwaway prototype narrowed the interaction shape enough to remove prompt/UI presentation from the remaining open questions.
 
@@ -717,7 +733,7 @@ The throwaway prototype narrowed the interaction shape enough to remove prompt/U
 - Review prompts that ask for a chapter-length response.
 - Target revision prompts that do not explain version retention.
 
-## 11. Research-backed defaults
+## 13. Research-backed defaults
 
 The four research notes have now established product-level defaults. These should be treated as part of the design contract, not as open questions.
 
@@ -766,12 +782,12 @@ The four research notes have now established product-level defaults. These shoul
 - User delete on canonical or long-term memory data tombstones the active version and leaves prior history intact.
 - Runtime events and traces remain append-only and are archived rather than rewritten.
 
-## 12. Research Needed
+## 14. Research Needed
 
 - Exact benchmark corpus composition and release threshold.
 - Exact prompt shapes for target clarification and quiz generation.
 
-## 13. Prototype Needed
+## 15. Prototype Needed
 
 The throwaway prototype has now covered the main interaction surfaces that were previously open:
 
@@ -782,7 +798,7 @@ The throwaway prototype has now covered the main interaction surfaces that were 
 
 The remaining follow-up work is not a new prototype requirement; it is a refinement question for later implementation.
 
-## 14. PRD-Design Gaps
+## 16. PRD-Design Gaps
 
 No blocking conflict was found between the current PRD and this design draft.
 
@@ -794,7 +810,7 @@ The remaining gaps are detail gaps, not framework gaps:
 - benchmark selection
 - domain taxonomy fine structure
 
-## 15. Implementation Guidance
+## 17. Implementation Guidance
 
 This design should be broken into issues in this order:
 

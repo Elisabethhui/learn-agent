@@ -208,6 +208,22 @@ These definitions exist to keep the knowledge model stable. The same words shoul
 - `Yes` means a tunable default, but the value above is the frozen baseline for this repo.
 - Long-term memory has no default hard expiration.
 
+### 3.18 Token budget policy
+- Confirmed: token budgets are frozen per phase so later implementation and tests can enforce cost ceilings consistently.
+- Confirmed: source intake, review probe, and evaluation prioritize token savings.
+- Confirmed: extraction, summarization, and draft assembly prioritize content quality.
+- Default: when a budget is exhausted, the system should downgrade to the listed fallback instead of expanding the call.
+- Default: the UI should surface the downgraded state so the user can see whether the system produced a partial extraction, compressed summary, lightweight probe, or sampled evaluation.
+
+| Area | Default | Configurable? | Trigger and fallback |
+|---|---|---|---|
+| Source intake | 0 tokens | No | Metadata-only intake; do not spend model tokens on routing or validation |
+| Extraction | 2048 tokens | Yes, with this default frozen | Chunk-by-chunk extraction; preserve raw payload and mark the result partial if needed |
+| Summarization | 1024 tokens | Yes, with this default frozen | Compress to bullet points; preserve citations and avoid cross-source synthesis when constrained |
+| Draft assembly | 1536 tokens | Yes, with this default frozen | Emit knowledge-point skeletons; defer canonical rewriting when the budget is tight |
+| Review probe | 256 tokens | No | Ask one short question with immediate feedback and no full retest |
+| Evaluation | 768 tokens | Yes, with this default frozen | Run sampled trace-based evaluation and skip exhaustive benchmark expansion |
+
 ## 4. Default Recommendation Table
 
 | Area | Recommended Default | Why |
@@ -223,6 +239,7 @@ These definitions exist to keep the knowledge model stable. The same words shoul
 | Stage plan fields | Minimal fields only | Keeps stage execution clear without overfitting the schema |
 | Plan validation | Automatic alignment check, then user confirmation on low confidence | Prevents plans from drifting away from the target |
 | Observability | Structured traces, metrics, sampled evaluation | Supports debugging and iteration without over-logging |
+| Token budgets | Source intake, review probe, and evaluation save tokens first; extraction, summarization, and draft assembly protect quality first | Keeps the cheapest stages cheap while protecting knowledge fidelity |
 | Provenance | Preserve references, transformation paths, and conflict rationales | Makes the knowledge base auditable |
 | Memory governance | User can view, correct, delete, and isolate long-term memory | Prevents memory pollution and preserves trust |
 | Baseline profile | Separate step after target clarification | Prevents the plan from starting at the wrong level |

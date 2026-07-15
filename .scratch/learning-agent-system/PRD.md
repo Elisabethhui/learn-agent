@@ -190,6 +190,22 @@ Default lifecycle contract:
 - High-risk conflicts always escalate.
 - Long-term memory does not have a default hard expiration.
 
+### 5.17 Token budget policy
+- Freeze token budgets per stage so the implementation can enforce cost limits without guessing.
+- Treat source intake, review probe, and evaluation as token-saving steps.
+- Treat extraction, summarization, and draft assembly as quality-first steps.
+- When a budget is exceeded, stop expanding the step and downgrade to the listed fallback instead of silently increasing the call size.
+- Show the downgraded state in the UI so the user can see whether the system produced a partial extraction, compressed summary, lightweight probe, or sampled evaluation.
+
+| Phase | Max tokens | Priority | Trigger and fallback |
+|---|---|---|---|
+| Source intake | 0 | Token-saving | Metadata-only intake; do not spend model tokens on routing or validation |
+| Extraction | 2048 | Quality-first | Chunk-by-chunk extraction; preserve the raw payload and mark the result partial if needed |
+| Summarization | 1024 | Quality-first | Compress to bullet points; preserve citations and avoid cross-source synthesis when constrained |
+| Draft assembly | 1536 | Quality-first | Emit knowledge-point skeletons; defer canonical rewriting when the budget is tight |
+| Review probe | 256 | Token-saving | Ask one short question with immediate feedback and no full retest |
+| Evaluation | 768 | Token-saving | Run sampled trace-based evaluation and skip exhaustive benchmark expansion |
+
 ## 6. User Stories
 
 - As a user with a vague goal, I want the agent to help me clarify what I should learn.
