@@ -21,6 +21,13 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertEqual(state.current_target.target_id, "target-clarified-001")
         self.assertEqual(state.baseline.baseline_id, "baseline-clarified-001")
         self.assertEqual(state.curriculum.lifecycle_state, "draft")
+        self.assertEqual(state.curriculum.current_stage, "Core")
+        self.assertEqual(state.curriculum.execution.current_stage, "Core")
+        self.assertEqual(
+            [stage.stage_status for stage in state.curriculum.execution.stage_progression],
+            ["completed", "current", "upcoming", "upcoming", "upcoming"],
+        )
+        self.assertEqual(len(state.curriculum.execution.stage_progression), 5)
         self.assertEqual(state.memory.validation_state, "unvalidated")
         self.assertEqual(state.provenance.attached_count, 1)
         self.assertEqual(state.provenance.detached_count, 1)
@@ -41,6 +48,7 @@ class RuntimeShellTest(unittest.TestCase):
             'data-section="target-clarification"',
             'data-section="baseline"',
             'data-section="curriculum-state"',
+            'data-section="curriculum-execution"',
             'data-section="memory-state"',
             'data-section="source-materials"',
             'data-section="contribution-records"',
@@ -58,6 +66,11 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertIn("Target converged", html)
         self.assertIn("Baseline result", html)
         self.assertIn("Curriculum state", html)
+        self.assertIn("Curriculum execution", html)
+        self.assertIn("Curriculum progression", html)
+        self.assertIn("Checkpoint list", html)
+        self.assertIn("Review status", html)
+        self.assertIn("Remediation status", html)
         self.assertIn("Memory state", html)
         self.assertIn("资料列表", html)
         self.assertIn("Contribution record", html)

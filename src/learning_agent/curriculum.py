@@ -13,6 +13,10 @@ TargetRevisionMode = Literal["refine", "branch", "replace"]
 CurriculumVersionState = Literal["active", "branched", "superseded"]
 TargetRevisionStatus = Literal["clarifying", "committed"]
 CurriculumLifecycleState = Literal["draft", "active", "paused", "completed", "abandoned", "archived"]
+CurriculumStageStatus = Literal["completed", "current", "upcoming"]
+CheckpointExecutionStatus = Literal["passed", "scheduled", "remediation_required", "rolled_back"]
+ReviewExecutionStatus = Literal["completed", "lightweight", "queued"]
+RemediationExecutionStatus = Literal["idle", "required", "in_progress", "complete"]
 
 
 @dataclass(frozen=True)
@@ -123,6 +127,32 @@ class ReviewProbeExecution:
     feedback_mode: str
     full_retest: bool
     scope: str
+
+
+@dataclass(frozen=True)
+class CurriculumStageExecution:
+    stage_name: str
+    order: int
+    stage_status: CurriculumStageStatus
+    checkpoint_plan: CheckpointPlan
+    checkpoint_execution: CheckpointExecution
+    checkpoint_status: CheckpointExecutionStatus
+    review_plan: ReviewPlan
+    review_execution: ReviewProbeExecution
+    review_status: ReviewExecutionStatus
+    remediation_status: RemediationExecutionStatus
+
+
+@dataclass(frozen=True)
+class CurriculumExecutionSnapshot:
+    target_id: str
+    baseline_id: str
+    current_stage: str
+    stage_progression: tuple[CurriculumStageExecution, ...]
+    checkpoint_list: tuple[CurriculumStageExecution, ...]
+    review_status: str
+    remediation_status: str
+    curriculum_progression: str
 
 
 @dataclass(frozen=True)
@@ -304,6 +334,65 @@ class CurriculumOrchestrator:
             no_source_fallback=no_source_fallback,
         )
 
+    def build_execution_snapshot(
+        self,
+        plan: CurriculumPlan,
+        *,
+        current_stage: str | None = None,
+        checkpoint_failure_stage: str | None = None,
+    ) -> CurriculumExecutionSnapshot:
+        loop = CheckpointLoop()
+        current_stage_name = current_stage or plan.entry_stage
+        current_stage_order = self._stage_order(current_stage_name)
+
+        stage_progression = tuple(
+            self._build_stage_execution(
+                stage_plan=stage_plan,
+                checkpoint_plan=checkpoint_plan,
+                review_plan=review_plan,
+                current_stage_order=current_stage_order,
+                checkpoint_failure_stage=checkpoint_failure_stage,
+                loop=loop,
+            )
+            for stage_plan, checkpoint_plan, review_plan in zip(
+                plan.stage_plans,
+                plan.checkpoint_plans,
+                plan.review_plans,
+            )
+        )
+        completed_stages = sum(stage.stage_status == "completed" for stage in stage_progression)
+        current_stages = sum(stage.stage_status == "current" for stage in stage_progression)
+        upcoming_stages = sum(stage.stage_status == "upcoming" for stage in stage_progression)
+
+        current_stage_execution = next((stage for stage in stage_progression if stage.stage_status == "current"), stage_progression[0])
+        review_status = (
+            f"{current_stage_execution.review_status} probe; {current_stage_execution.review_execution.question_count} prompt"
+            if current_stage_execution.review_execution.question_count == 1
+            else f"{current_stage_execution.review_status} probe; {current_stage_execution.review_execution.question_count} prompts"
+        )
+        failed_stage_execution = next(
+            (stage for stage in stage_progression if stage.checkpoint_status == "remediation_required"),
+            None,
+        )
+        remediation_status = (
+            "remediation required before rollback"
+            if failed_stage_execution is not None
+            else "idle; rollback remains deferred until a checkpoint fails"
+        )
+
+        return CurriculumExecutionSnapshot(
+            target_id=plan.target_id,
+            baseline_id=plan.baseline_id,
+            current_stage=current_stage_execution.stage_name,
+            stage_progression=stage_progression,
+            checkpoint_list=stage_progression,
+            review_status=review_status,
+            remediation_status=remediation_status,
+            curriculum_progression=(
+                f"{completed_stages} completed / {current_stages} current / {upcoming_stages} upcoming"
+            ),
+        )
+
     def _entry_stage_from_baseline(self, baseline: BaselineVector) -> str:
         start_stage = baseline.curriculum_placement.start_stage.lower()
         if "foundation-core boundary" in start_stage:
@@ -316,6 +405,80 @@ class CurriculumOrchestrator:
 
     def _review_cadence_for_stage(self, stage_name: str, _baseline: BaselineVector) -> str:
         return LEARNING_RUNTIME_POLICY.review_cadence_label_for_stage(stage_name)
+
+    def _build_stage_execution(
+        self,
+        *,
+        stage_plan: StagePlan,
+        checkpoint_plan: CheckpointPlan,
+        review_plan: ReviewPlan,
+        current_stage_order: int,
+        checkpoint_failure_stage: str | None,
+        loop: "CheckpointLoop",
+    ) -> CurriculumStageExecution:
+        if stage_plan.order < current_stage_order:
+            stage_status: CurriculumStageStatus = "completed"
+        elif stage_plan.order == current_stage_order:
+            stage_status = "current"
+        else:
+            stage_status = "upcoming"
+
+        checkpoint_failed = checkpoint_failure_stage == stage_plan.stage_name
+        if checkpoint_failed:
+            checkpoint_execution = loop.evaluate_checkpoint(checkpoint_plan, passed=False)
+        elif stage_status == "completed":
+            checkpoint_execution = loop.evaluate_checkpoint(checkpoint_plan, passed=True)
+        else:
+            checkpoint_execution = CheckpointExecution(
+                next_action="scheduled",
+                requires_remediation=False,
+                rollback_allowed=False,
+                rollback_order=checkpoint_plan.rollback_order,
+            )
+        checkpoint_status: CheckpointExecutionStatus
+        if checkpoint_failed:
+            checkpoint_status = "remediation_required"
+        elif stage_status == "completed":
+            checkpoint_status = "passed"
+        else:
+            checkpoint_status = "scheduled"
+
+        review_execution = loop.build_review_probe(review_plan)
+        review_status: ReviewExecutionStatus
+        if stage_status == "completed":
+            review_status = "completed"
+        elif stage_status == "current":
+            review_status = "lightweight"
+        else:
+            review_status = "queued"
+
+        remediation_status: RemediationExecutionStatus
+        if checkpoint_failed:
+            remediation_status = "required"
+        elif stage_status == "current":
+            remediation_status = "idle"
+        else:
+            remediation_status = "idle"
+
+        return CurriculumStageExecution(
+            stage_name=stage_plan.stage_name,
+            order=stage_plan.order,
+            stage_status=stage_status,
+            checkpoint_plan=checkpoint_plan,
+            checkpoint_execution=checkpoint_execution,
+            checkpoint_status=checkpoint_status,
+            review_plan=review_plan,
+            review_execution=review_execution,
+            review_status=review_status,
+            remediation_status=remediation_status,
+        )
+
+    @staticmethod
+    def _stage_order(stage_name: str) -> int:
+        try:
+            return FIVE_STAGE_CURRICULUM.index(stage_name) + 1
+        except ValueError as error:
+            raise KeyError(f"unknown curriculum stage: {stage_name}") from error
 
 
 class CurriculumLifecycleStateMachine:
@@ -619,3 +782,7 @@ class CheckpointLoop:
             full_retest=review_plan.full_retest,
             scope=review_plan.scope,
         )
+
+    def review_probe_is_lightweight(self, review_plan: ReviewPlan) -> bool:
+        probe = self.build_review_probe(review_plan)
+        return probe.question_count == 1 and probe.feedback_mode == "immediate" and not probe.full_retest

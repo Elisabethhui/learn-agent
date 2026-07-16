@@ -8,6 +8,7 @@ from typing import Mapping, Sequence
 
 from wsgiref.simple_server import make_server
 
+from .curriculum import CurriculumOrchestrator, CurriculumExecutionSnapshot
 from .target_flow import TargetFlowSnapshot, build_demo_target_flow_snapshot
 
 
@@ -50,6 +51,7 @@ class CurriculumState:
     next_action: str
     checkpoint_state: str
     review_state: str
+    execution: CurriculumExecutionSnapshot
     updated_at: datetime
 
 
@@ -175,6 +177,16 @@ def build_mock_runtime_state(
 ) -> LearningRuntimeState:
     timestamp = now or datetime(2026, 7, 16, 9, 30, tzinfo=timezone.utc)
     target_flow = build_demo_target_flow_snapshot()
+    curriculum_orchestrator = CurriculumOrchestrator()
+    curriculum_plan = curriculum_orchestrator.build_plan(
+        target_id=target_flow.request.target_id,
+        baseline=target_flow.baseline_vector,
+        source_material_available=True,
+    )
+    curriculum_execution = curriculum_orchestrator.build_execution_snapshot(
+        curriculum_plan,
+        current_stage=curriculum_plan.entry_stage,
+    )
     adapter_boundary = AdapterBoundary(
         name="learning-agent runtime shell",
         read_methods=("load_runtime_state()",),
@@ -360,11 +372,12 @@ def build_mock_runtime_state(
             curriculum_id="curriculum-001",
             lifecycle_state="draft",
             version="v0-shell",
-            entry_stage="Foundation",
-            current_stage="Foundation",
+            entry_stage=curriculum_plan.entry_stage,
+            current_stage=curriculum_execution.current_stage,
             next_action="await curriculum orchestrator",
-            checkpoint_state="not scheduled",
-            review_state="not scheduled",
+            checkpoint_state=f"{curriculum_execution.current_stage} checkpoint scheduled",
+            review_state=curriculum_execution.review_status,
+            execution=curriculum_execution,
             updated_at=timestamp,
         ),
         memory=MemoryState(
@@ -879,6 +892,31 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
           </div>
         </section>
 
+        <section class="card" data-section="curriculum-execution">
+          <h2>Curriculum execution</h2>
+          <div class="stack">
+            <div class="note">
+              <strong>Curriculum progression</strong>
+              <div>{escape(state.curriculum.execution.curriculum_progression)}</div>
+              <div>Current stage: {escape(state.curriculum.execution.current_stage)}</div>
+            </div>
+            <div class="note">
+              <strong>Review status</strong>
+              <div>{escape(state.curriculum.execution.review_status)}</div>
+            </div>
+            <div class="note">
+              <strong>Remediation status</strong>
+              <div>{escape(state.curriculum.execution.remediation_status)}</div>
+            </div>
+            <div class="note">
+              <strong>Checkpoint list</strong>
+              <div class="detail-grid">
+                {''.join(_render_stage_execution_item(stage) for stage in state.curriculum.execution.checkpoint_list)}
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section class="card" data-section="memory-state">
           <h2>Memory state</h2>
           <div class="stack">
@@ -1063,6 +1101,33 @@ def _render_graph_node_item(node: ContributionGraphNodeState) -> str:
           <div class="kv"><span>Parents</span><code>{escape(parents)}</code></div>
           <div class="kv"><span>Children</span><code>{escape(children)}</code></div>
           <div class="kv"><span>Recompute</span><code>{escape(str(node.recompute_flag).lower())}</code></div>
+        </div>
+      </article>
+    """
+
+
+def _render_stage_execution_item(stage: "CurriculumStageExecution") -> str:
+    return f"""
+      <article class="detail-card" data-stage-name="{escape(stage.stage_name)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(stage.stage_name)}</div>
+          <span class="pill {escape(stage.stage_status)}">{escape(stage.stage_status)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Order</span><code>{stage.order}</code></div>
+          <div class="kv"><span>Checkpoint</span><code>{escape(stage.checkpoint_plan.checkpoint_id)}</code></div>
+          <div class="kv"><span>Checkpoint status</span><code>{escape(stage.checkpoint_status)}</code></div>
+          <div class="kv"><span>Checkpoint action</span><code>{escape(stage.checkpoint_execution.next_action)}</code></div>
+          <div class="kv"><span>Review probe</span><code>{escape(stage.review_plan.review_probe_id)}</code></div>
+          <div class="kv"><span>Review status</span><code>{escape(stage.review_status)}</code></div>
+          <div class="kv"><span>Review mode</span><code>{escape(stage.review_execution.feedback_mode)}</code></div>
+          <div class="kv"><span>Remediation</span><code>{escape(stage.remediation_status)}</code></div>
+        </div>
+        <div class="note">
+          <strong>Pass criteria</strong>
+          <div>{escape(" / ".join(stage.checkpoint_plan.pass_criteria))}</div>
+          <div>{escape(" / ".join(f"{threshold:.2f}" for threshold in stage.checkpoint_plan.pass_thresholds))}</div>
+          <div>{escape(" -> ".join(stage.checkpoint_plan.remediation_steps))}</div>
         </div>
       </article>
     """

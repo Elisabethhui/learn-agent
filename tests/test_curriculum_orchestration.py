@@ -102,6 +102,49 @@ class CurriculumOrchestrationTest(unittest.TestCase):
         self.assertFalse(first_review.full_retest)
         self.assertEqual(first_review.max_prompts, 1)
 
+    def test_execution_snapshot_keeps_stage_checkpoint_review_and_remediation_relation_explicit(self) -> None:
+        orchestrator = CurriculumOrchestrator()
+        plan = orchestrator.build_plan(
+            target_id="target-01",
+            baseline=self.baseline,
+            source_material_available=True,
+        )
+
+        snapshot = orchestrator.build_execution_snapshot(
+            plan,
+            current_stage="Foundation",
+        )
+
+        self.assertEqual(snapshot.current_stage, "Foundation")
+        self.assertEqual(snapshot.curriculum_progression, "0 completed / 1 current / 4 upcoming")
+        self.assertEqual(
+            [stage.stage_name for stage in snapshot.stage_progression],
+            ["Foundation", "Core", "Application", "Reinforcement", "Review"],
+        )
+        self.assertEqual(
+            [stage.stage_status for stage in snapshot.stage_progression],
+            ["current", "upcoming", "upcoming", "upcoming", "upcoming"],
+        )
+        self.assertEqual(
+            [stage.checkpoint_status for stage in snapshot.checkpoint_list],
+            ["scheduled", "scheduled", "scheduled", "scheduled", "scheduled"],
+        )
+        self.assertEqual(
+            snapshot.stage_progression[0].checkpoint_execution.next_action,
+            "scheduled",
+        )
+        self.assertIn("lightweight probe", snapshot.review_status)
+        self.assertIn("idle", snapshot.remediation_status)
+
+        failed_snapshot = orchestrator.build_execution_snapshot(
+            plan,
+            current_stage="Foundation",
+            checkpoint_failure_stage="Foundation",
+        )
+        self.assertEqual(failed_snapshot.stage_progression[0].checkpoint_status, "remediation_required")
+        self.assertEqual(failed_snapshot.stage_progression[0].checkpoint_execution.next_action, "remediation")
+        self.assertEqual(failed_snapshot.remediation_status, "remediation required before rollback")
+
     def test_checkpoint_failure_requires_remediation_before_rollback(self) -> None:
         orchestrator = CurriculumOrchestrator()
         loop = CheckpointLoop()
@@ -127,6 +170,7 @@ class CurriculumOrchestrationTest(unittest.TestCase):
                 ),
             )
         )
+        self.assertTrue(loop.review_probe_is_lightweight(plan.review_plans[1]))
 
     def test_review_probe_stays_lightweight_and_distinct_from_full_retest(self) -> None:
         orchestrator = CurriculumOrchestrator()
