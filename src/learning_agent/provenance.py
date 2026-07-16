@@ -10,6 +10,10 @@ from .storage_contract import VaultLayout
 
 
 SUPPORTED_SOURCE_TYPES = ("pdf", "image", "scan", "url")
+SOURCE_TYPE_ALIASES = {
+    "website link": "url",
+    "website-link": "url",
+}
 
 
 @dataclass(frozen=True)
@@ -38,7 +42,7 @@ class SourceIntake:
         authorization_scope: Sequence[str] = (),
         ingest_status: str = "ingested",
     ) -> SourceMaterial:
-        normalized_source_type = source_type.strip().lower()
+        normalized_source_type = self.normalize_source_type(source_type)
         if normalized_source_type not in SUPPORTED_SOURCE_TYPES:
             raise ValueError(f"unsupported source type: {source_type}")
 
@@ -51,6 +55,11 @@ class SourceIntake:
             authorization_scope=tuple(authorization_scope),
             ingest_status=ingest_status,
         )
+
+    @staticmethod
+    def normalize_source_type(source_type: str) -> str:
+        normalized_source_type = source_type.strip().lower()
+        return SOURCE_TYPE_ALIASES.get(normalized_source_type, normalized_source_type)
 
 
 @dataclass(frozen=True)

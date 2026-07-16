@@ -42,6 +42,21 @@ class SourceProvenanceTest(unittest.TestCase):
                 raw_suffix=".mp3",
             )
 
+    def test_source_intake_accepts_website_link_aliases(self) -> None:
+        layout = build_vault_layout(Path("/vault"))
+        intake = SourceIntake(layout)
+
+        material = intake.ingest(
+            source_material_id="src-link",
+            source_type="website link",
+            origin_uri="https://example.com/lesson",
+            content_hash="sha256-link",
+            raw_suffix=".html",
+        )
+
+        self.assertEqual(material.source_type, "url")
+        self.assertEqual(material.raw_location, Path("/vault/07-sources/raw/src-link/sha256-link.html"))
+
     def test_contribution_graph_detach_marks_descendants_for_recompute(self) -> None:
         graph = ContributionGraph()
         timestamp = datetime(2026, 7, 15, tzinfo=timezone.utc)

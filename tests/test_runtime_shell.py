@@ -22,7 +22,11 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertEqual(state.baseline.baseline_id, "baseline-clarified-001")
         self.assertEqual(state.curriculum.lifecycle_state, "draft")
         self.assertEqual(state.memory.validation_state, "unvalidated")
-        self.assertEqual(state.provenance.attached_count, 2)
+        self.assertEqual(state.provenance.attached_count, 1)
+        self.assertEqual(state.provenance.detached_count, 1)
+        self.assertEqual(state.provenance.recompute_pending_count, 1)
+        self.assertEqual(len(state.provenance.source_materials), 2)
+        self.assertEqual(len(state.provenance.contribution_records), 3)
         self.assertEqual(len(state.event_log.entries), 5)
         self.assertEqual(state.adapter_boundary.read_methods, ("load_runtime_state()",))
         self.assertEqual(state.adapter_boundary.write_methods, ("append_event(event)",))
@@ -38,6 +42,9 @@ class RuntimeShellTest(unittest.TestCase):
             'data-section="baseline"',
             'data-section="curriculum-state"',
             'data-section="memory-state"',
+            'data-section="source-materials"',
+            'data-section="contribution-records"',
+            'data-section="source-lineage"',
             'data-section="provenance-state"',
             'data-section="event-timeline"',
         ):
@@ -52,6 +59,14 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertIn("Baseline result", html)
         self.assertIn("Curriculum state", html)
         self.assertIn("Memory state", html)
+        self.assertIn("资料列表", html)
+        self.assertIn("Contribution record", html)
+        self.assertIn("来源链路", html)
+        self.assertIn("src-001", html)
+        self.assertIn("src-002", html)
+        self.assertIn("contrib-002", html)
+        self.assertIn("recompute_pending", html)
+        self.assertIn("Source chain", html)
         self.assertIn("Source / provenance state", html)
         self.assertIn("Event timeline", html)
         self.assertIn('data-event-id="evt-0001"', html)

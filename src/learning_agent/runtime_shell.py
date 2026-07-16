@@ -72,6 +72,43 @@ class ProvenanceState:
     recompute_pending_count: int
     latest_operation: str
     updated_at: datetime
+    source_materials: tuple["SourceMaterialState", ...] = ()
+    contribution_records: tuple["ContributionRecordState", ...] = ()
+    graph_nodes: tuple["ContributionGraphNodeState", ...] = ()
+
+
+@dataclass(frozen=True)
+class SourceMaterialState:
+    source_material_id: str
+    source_type: str
+    ingest_status: str
+    origin_uri: str
+    raw_location: str
+    authorization_scope: tuple[str, ...]
+    source_chain: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ContributionRecordState:
+    contribution_id: str
+    source_material_id: str
+    plugin_id: str
+    plugin_version: str
+    version: int
+    confidence: float
+    detach_state: str
+    transformation_lineage: tuple[str, ...]
+    derived_entry_ids: tuple[str, ...]
+    supersedes_contribution_id: str | None
+
+
+@dataclass(frozen=True)
+class ContributionGraphNodeState:
+    node_id: str
+    parent_ids: tuple[str, ...]
+    child_ids: tuple[str, ...]
+    status: str
+    recompute_flag: bool
 
 
 @dataclass(frozen=True)
@@ -214,6 +251,88 @@ def build_mock_runtime_state(
         )
     )
 
+    source_materials = (
+        SourceMaterialState(
+            source_material_id="src-001",
+            source_type="pdf",
+            ingest_status="ingested",
+            origin_uri="file:///documents/notes.pdf",
+            raw_location="/vault/07-sources/raw/src-001/sha256-acde1234.pdf",
+            authorization_scope=("retain", "transform"),
+            source_chain=("file:///documents/notes.pdf", "raw payload", "contrib-001", "contrib-002"),
+        ),
+        SourceMaterialState(
+            source_material_id="src-002",
+            source_type="url",
+            ingest_status="indexed",
+            origin_uri="https://example.com/lesson",
+            raw_location="/vault/07-sources/raw/src-002/sha256-bcde5678.html",
+            authorization_scope=("retain", "recompute"),
+            source_chain=("https://example.com/lesson", "raw payload", "contrib-003"),
+        ),
+    )
+    contribution_records = (
+        ContributionRecordState(
+            contribution_id="contrib-001",
+            source_material_id="src-001",
+            plugin_id="web-fetch",
+            plugin_version="1.0.0",
+            version=1,
+            confidence=0.92,
+            detach_state="attached",
+            transformation_lineage=("fetch", "normalize"),
+            derived_entry_ids=("draft-1",),
+            supersedes_contribution_id=None,
+        ),
+        ContributionRecordState(
+            contribution_id="contrib-002",
+            source_material_id="src-001",
+            plugin_id="draft-assembly",
+            plugin_version="1.0.0",
+            version=2,
+            confidence=0.88,
+            detach_state="detached",
+            transformation_lineage=("fetch", "normalize", "draft"),
+            derived_entry_ids=("draft-2",),
+            supersedes_contribution_id="contrib-001:v1",
+        ),
+        ContributionRecordState(
+            contribution_id="contrib-003",
+            source_material_id="src-002",
+            plugin_id="web-fetch",
+            plugin_version="1.1.0",
+            version=1,
+            confidence=0.79,
+            detach_state="recompute_pending",
+            transformation_lineage=("fetch", "extract", "draft"),
+            derived_entry_ids=("draft-3",),
+            supersedes_contribution_id=None,
+        ),
+    )
+    graph_nodes = (
+        ContributionGraphNodeState(
+            node_id="contrib-001",
+            parent_ids=(),
+            child_ids=("contrib-002",),
+            status="attached",
+            recompute_flag=False,
+        ),
+        ContributionGraphNodeState(
+            node_id="contrib-002",
+            parent_ids=("contrib-001",),
+            child_ids=(),
+            status="detached",
+            recompute_flag=True,
+        ),
+        ContributionGraphNodeState(
+            node_id="contrib-003",
+            parent_ids=(),
+            child_ids=(),
+            status="recompute_pending",
+            recompute_flag=True,
+        ),
+    )
+
     candidate_target = target_flow.recommended_target.label if target_flow.recommended_target else target_flow.resolved_target
     return LearningRuntimeState(
         target_flow=target_flow,
@@ -262,13 +381,16 @@ def build_mock_runtime_state(
             updated_at=timestamp,
         ),
         provenance=ProvenanceState(
-            source_material_count=2,
+            source_material_count=len(source_materials),
             contribution_count=3,
-            attached_count=2,
+            attached_count=1,
             detached_count=1,
-            recompute_pending_count=0,
-            latest_operation="shell-linked clarification and baseline snapshot",
+            recompute_pending_count=1,
+            latest_operation="source ingest and provenance graph snapshot",
             updated_at=timestamp,
+            source_materials=source_materials,
+            contribution_records=contribution_records,
+            graph_nodes=graph_nodes,
         ),
         event_log=events,
         adapter_boundary=adapter_boundary,
@@ -447,6 +569,13 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
         grid-column: 1 / -1;
       }}
 
+      .card[data-section="source-materials"],
+      .card[data-section="contribution-records"],
+      .card[data-section="source-lineage"],
+      .card[data-section="provenance-state"] {{
+        grid-column: 1 / -1;
+      }}
+
       .kv-list {{
         display: grid;
         gap: 10px;
@@ -474,6 +603,61 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
       .stack {{
         display: grid;
         gap: 12px;
+      }}
+
+      .detail-grid {{
+        display: grid;
+        gap: 12px;
+      }}
+
+      .detail-card {{
+        padding: 14px 16px;
+        border-radius: 16px;
+        border: 1px solid rgba(140, 168, 200, 0.16);
+        background: rgba(255, 255, 255, 0.03);
+        display: grid;
+        gap: 10px;
+      }}
+
+      .detail-head {{
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        align-items: center;
+      }}
+
+      .detail-title {{
+        font-weight: 650;
+      }}
+
+      .pill {{
+        display: inline-flex;
+        align-items: center;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(140, 168, 200, 0.2);
+        font-size: 12px;
+        color: var(--text);
+      }}
+
+      .pill.attached {{
+        border-color: rgba(136, 230, 168, 0.35);
+        color: var(--good);
+      }}
+
+      .pill.detached,
+      .pill.recompute_pending {{
+        border-color: rgba(255, 211, 127, 0.35);
+        color: var(--warn);
+      }}
+
+      .chain {{
+        font-family: var(--mono);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.5;
+        word-break: break-word;
       }}
 
       .note {{
@@ -712,6 +896,27 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
           </div>
         </section>
 
+        <section class="card" data-section="source-materials">
+          <h2>资料列表</h2>
+          <div class="detail-grid">
+            {''.join(_render_source_material_item(material) for material in state.provenance.source_materials)}
+          </div>
+        </section>
+
+        <section class="card" data-section="contribution-records">
+          <h2>Contribution record</h2>
+          <div class="detail-grid">
+            {''.join(_render_contribution_record_item(record) for record in state.provenance.contribution_records)}
+          </div>
+        </section>
+
+        <section class="card" data-section="source-lineage">
+          <h2>来源链路</h2>
+          <div class="detail-grid">
+            {''.join(_render_graph_node_item(node) for node in state.provenance.graph_nodes)}
+          </div>
+        </section>
+
         <section class="card" data-section="provenance-state">
           <h2>Source / provenance state</h2>
           <div class="kv-list">
@@ -798,6 +1003,67 @@ def _render_event_item(event: RuntimeEvent) -> str:
         <div>{escape(event.summary)}</div>
         <div class="timeline-meta">{escape(timestamp)} • {escape(event.event_type)} • {escape(event.actor)}</div>
         <div class="timeline-meta">provenance: {escape(provenance)} • state refs: {escape(state_refs)} • payload: {escape(payload_text)}</div>
+      </article>
+    """
+
+
+def _render_source_material_item(material: SourceMaterialState) -> str:
+    chain = " -> ".join(material.source_chain) if material.source_chain else "none"
+    scope = ", ".join(material.authorization_scope) or "none"
+    return f"""
+      <article class="detail-card" data-source-material-id="{escape(material.source_material_id)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(material.source_material_id)}</div>
+          <span class="pill">{escape(material.ingest_status)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Type</span><code>{escape(material.source_type)}</code></div>
+          <div class="kv"><span>Origin</span><code>{escape(material.origin_uri)}</code></div>
+          <div class="kv"><span>Raw payload</span><code>{escape(material.raw_location)}</code></div>
+          <div class="kv"><span>Authorization</span><code>{escape(scope)}</code></div>
+        </div>
+        <div class="chain"><strong>Source chain</strong> {escape(chain)}</div>
+      </article>
+    """
+
+
+def _render_contribution_record_item(record: ContributionRecordState) -> str:
+    supersedes = record.supersedes_contribution_id or "none"
+    lineage = " -> ".join(record.transformation_lineage) if record.transformation_lineage else "none"
+    derived = ", ".join(record.derived_entry_ids) or "none"
+    return f"""
+      <article class="detail-card" data-contribution-id="{escape(record.contribution_id)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(record.contribution_id)}</div>
+          <span class="pill {escape(record.detach_state)}">{escape(record.detach_state)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Source material</span><code>{escape(record.source_material_id)}</code></div>
+          <div class="kv"><span>Plugin</span><code>{escape(record.plugin_id)}@{escape(record.plugin_version)}</code></div>
+          <div class="kv"><span>Version</span><code>v{record.version}</code></div>
+          <div class="kv"><span>Confidence</span><code>{record.confidence:.2f}</code></div>
+          <div class="kv"><span>Supersedes</span><code>{escape(supersedes)}</code></div>
+          <div class="kv"><span>Derived entries</span><code>{escape(derived)}</code></div>
+        </div>
+        <div class="chain"><strong>Transformation lineage</strong> {escape(lineage)}</div>
+      </article>
+    """
+
+
+def _render_graph_node_item(node: ContributionGraphNodeState) -> str:
+    parents = ", ".join(node.parent_ids) or "none"
+    children = ", ".join(node.child_ids) or "none"
+    return f"""
+      <article class="detail-card" data-graph-node-id="{escape(node.node_id)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(node.node_id)}</div>
+          <span class="pill {escape(node.status)}">{escape(node.status)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Parents</span><code>{escape(parents)}</code></div>
+          <div class="kv"><span>Children</span><code>{escape(children)}</code></div>
+          <div class="kv"><span>Recompute</span><code>{escape(str(node.recompute_flag).lower())}</code></div>
+        </div>
       </article>
     """
 

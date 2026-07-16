@@ -79,6 +79,8 @@ from .retention_matrix import (
 )
 from .runtime_shell import (
     AdapterBoundary,
+    ContributionGraphNodeState,
+    ContributionRecordState,
     BaselineState,
     CurrentTargetState,
     CurriculumState,
@@ -87,6 +89,7 @@ from .runtime_shell import (
     LearningRuntimeState,
     MemoryState,
     ProvenanceState,
+    SourceMaterialState,
     RuntimeEvent,
     RuntimeEventLog,
     build_dashboard_app,
@@ -182,6 +185,8 @@ __all__ = [
     "ReleaseGatePolicy",
     "TombstoneScope",
     "AdapterBoundary",
+    "ContributionGraphNodeState",
+    "ContributionRecordState",
     "BaselineState",
     "CurrentTargetState",
     "CurriculumState",
@@ -190,6 +195,7 @@ __all__ = [
     "LearningRuntimeState",
     "MemoryState",
     "ProvenanceState",
+    "SourceMaterialState",
     "RuntimeEvent",
     "RuntimeEventLog",
     "MockTargetFlowBackend",
