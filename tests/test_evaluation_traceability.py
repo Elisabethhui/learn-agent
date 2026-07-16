@@ -246,6 +246,77 @@ class EvaluationTraceabilityHarnessTest(unittest.TestCase):
             ("structured traces", "provenance chain", "version history", "state reconstruction"),
         )
 
+    def test_audit_reports_layer_statuses_replay_and_hardening_state(self) -> None:
+        harness = EvaluationHarness()
+
+        report = harness.audit(
+            runtime_jsonl=(
+                '{"event_type":"clarification.rounds.recorded","event_id":"evt-0001"}',
+                '{"event_type":"curriculum.shell.initialized","event_id":"evt-0002"}',
+            ),
+            provenance_records=(
+                {"contribution_id": "contrib-001"},
+                {"contribution_id": "contrib-002", "supersedes_contribution_id": "contrib-001"},
+            ),
+            version_history=(
+                {"version_id": "curriculum-001-v1", "status": "branched", "target_label": "Learn AI"},
+                {
+                    "version_id": "curriculum-001-v2",
+                    "status": "superseded",
+                    "parent_version_id": "curriculum-001-v1",
+                    "target_label": "Learn AI",
+                },
+            ),
+            dimension_scores={
+                "target clarification convergence": 0.90,
+                "baseline placement accuracy": 0.88,
+                "curriculum quality": 0.91,
+                "checkpoint effectiveness": 0.86,
+                "review retention": 0.80,
+                "memory usefulness": 0.74,
+                "source traceability": 1.00,
+                "detach / rollback correctness": 1.00,
+            },
+        )
+
+        self.assertTrue(report.release_gate_passed)
+        self.assertEqual(report.hardening_status, "release-ready")
+        self.assertTrue(report.trace_replay.provenance_chain_valid)
+        self.assertTrue(report.trace_replay.state_reconstruction_valid)
+        self.assertEqual(len(report.benchmark_layer_statuses), 5)
+        self.assertEqual(report.benchmark_layer_statuses[0].status, "passed")
+        self.assertEqual(report.benchmark_layer_statuses[3].status, "passed")
+        self.assertEqual(report.version_diffs[0].change_type, "root")
+        self.assertEqual(report.version_diffs[-1].change_type, "version")
+        self.assertEqual([check.status for check in report.source_traceability_checks], ["pass", "pass", "pass"])
+        self.assertEqual([check.status for check in report.checkpoint_effectiveness_checks], ["pass", "pass", "pass"])
+
+    def test_audit_keeps_failure_reason_visible_for_invalid_trace_material(self) -> None:
+        harness = EvaluationHarness()
+
+        report = harness.audit(
+            runtime_jsonl=(
+                '{"event_type":"clarification.rounds.recorded","event_id":"evt-0001"}',
+            ),
+            provenance_records=(),
+            version_history=(),
+            dimension_scores={
+                "target clarification convergence": 0.60,
+                "baseline placement accuracy": 0.60,
+                "curriculum quality": 0.60,
+                "checkpoint effectiveness": 0.60,
+                "review retention": 0.60,
+                "memory usefulness": 0.60,
+                "source traceability": 0.00,
+                "detach / rollback correctness": 0.00,
+            },
+        )
+
+        self.assertFalse(report.trace_replay.provenance_chain_valid)
+        self.assertFalse(report.trace_replay.state_reconstruction_valid)
+        self.assertEqual(report.hardening_status, "blocked: replay integrity incomplete")
+        self.assertIn("provenance chain", report.failure_reason)
+
 
 if __name__ == "__main__":
     unittest.main()

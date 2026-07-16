@@ -1,6 +1,6 @@
 # Evaluation and Traceability Harness
 
-Status: ready-for-agent
+Status: done
 
 ## What to build
 
@@ -14,6 +14,10 @@ Implemented in `src/learning_agent/evaluation.py` with coverage in `tests/test_e
 - [x] Core metrics cover target clarification, baseline placement, curriculum quality, checkpoint effectiveness, review retention, memory usefulness, source traceability, and safety.
 - [x] Traceability and replayability expectations are defined.
 - [x] Offline vs online evaluation responsibilities are separated.
+
+## Comments
+
+- Deviated slightly from the initial harness shape: `replay()` now returns an invalid-but-inspectable snapshot instead of raising on incomplete provenance or version history, so the audit UI can surface a failure reason rather than fail closed before rendering.
 
 ## Blocked by
 

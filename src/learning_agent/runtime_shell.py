@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from typing import Mapping, Sequence
 from wsgiref.simple_server import make_server
 
 from .curriculum import CurriculumOrchestrator, CurriculumExecutionSnapshot
+from .evaluation import EvaluationAuditReport, EvaluationHarness
 from .target_flow import TargetFlowSnapshot, build_demo_target_flow_snapshot
 
 
@@ -126,6 +128,11 @@ class ProvenanceState:
 
 
 @dataclass(frozen=True)
+class EvaluationState:
+    audit_report: EvaluationAuditReport
+
+
+@dataclass(frozen=True)
 class SourceMaterialState:
     source_material_id: str
     source_type: str
@@ -193,6 +200,7 @@ class LearningRuntimeState:
     curriculum: CurriculumState
     memory: MemoryState
     provenance: ProvenanceState
+    evaluation: EvaluationState
     event_log: RuntimeEventLog
     adapter_boundary: AdapterBoundary
 
@@ -465,6 +473,69 @@ def build_mock_runtime_state(
             recompute_flag=True,
         ),
     )
+    evaluation_harness = EvaluationHarness()
+    runtime_jsonl = tuple(
+        json.dumps(
+            {
+                "event_type": event.event_type,
+                "event_id": event.event_id,
+                "severity": event.severity,
+            }
+        )
+        for event in events.entries
+    )
+    version_history = (
+        {
+            "version_id": "curriculum-001-v1",
+            "status": "branched",
+            "parent_version_id": None,
+            "target_label": "Learn AI",
+            "note": "root curriculum version",
+        },
+        {
+            "version_id": "curriculum-001-v2",
+            "status": "superseded",
+            "parent_version_id": "curriculum-001-v1",
+            "target_label": current_target.label,
+            "note": "previous version retained in history",
+        },
+        {
+            "version_id": "curriculum-001-v3",
+            "status": "active",
+            "parent_version_id": "curriculum-001-v2",
+            "target_label": incoming_target.label,
+            "note": "active branch version",
+        },
+    )
+    provenance_records = tuple(
+        {
+            "contribution_id": record.contribution_id,
+            "source_material_id": record.source_material_id,
+            "plugin_id": record.plugin_id,
+            "plugin_version": record.plugin_version,
+            "version": record.version,
+            "detach_state": record.detach_state,
+            "transformation_lineage": record.transformation_lineage,
+            "derived_entry_ids": record.derived_entry_ids,
+            "supersedes_contribution_id": record.supersedes_contribution_id,
+        }
+        for record in contribution_records
+    )
+    evaluation_report = evaluation_harness.audit(
+        runtime_jsonl=runtime_jsonl,
+        provenance_records=provenance_records,
+        version_history=version_history,
+        dimension_scores={
+            "target clarification convergence": 0.90,
+            "baseline placement accuracy": 0.88,
+            "curriculum quality": 0.91,
+            "checkpoint effectiveness": 0.86,
+            "review retention": 0.80,
+            "memory usefulness": 0.74,
+            "source traceability": 1.00,
+            "detach / rollback correctness": 1.00,
+        },
+    )
     return LearningRuntimeState(
         target_flow=target_flow,
         current_target=current_target,
@@ -554,6 +625,7 @@ def build_mock_runtime_state(
             contribution_records=contribution_records,
             graph_nodes=graph_nodes,
         ),
+        evaluation=EvaluationState(audit_report=evaluation_report),
         event_log=events,
         adapter_boundary=adapter_boundary,
     )
@@ -570,6 +642,8 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
     tombstone_count = sum(entry.bucket == "tombstone" for entry in state.memory.entries)
     memory_bucket_chip = f"{stable_count} stable / {transient_count} transient / {tombstone_count} tombstone"
     provenance_chip = f"{state.provenance.attached_count} attached / {state.provenance.detached_count} detached"
+    audit_report = state.evaluation.audit_report
+    audit_chip = escape(audit_report.hardening_status)
 
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -732,7 +806,11 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
         min-height: 100%;
       }}
 
-      .card[data-section="event-timeline"] {{
+      .card[data-section="event-timeline"],
+      .card[data-section="evaluation-audit"],
+      .card[data-section="replay-trace"],
+      .card[data-section="benchmark-layer-status"],
+      .card[data-section="version-diff"] {{
         grid-column: 1 / -1;
       }}
 
@@ -827,6 +905,20 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
       .pill.branched {{
         border-color: rgba(136, 230, 168, 0.32);
         color: var(--good);
+      }}
+
+      .pill.pass,
+      .pill.passed,
+      .pill.release-ready {{
+        border-color: rgba(136, 230, 168, 0.32);
+        color: var(--good);
+      }}
+
+      .pill.blocked,
+      .pill.fail,
+      .pill.needs-hardening {{
+        border-color: rgba(255, 155, 155, 0.32);
+        color: var(--bad);
       }}
 
       .pill.superseded,
@@ -978,6 +1070,7 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
             <span class="chip"><strong>Revision</strong> {revision_chip}</span>
             <span class="chip"><strong>Memory buckets</strong> {escape(memory_bucket_chip)}</span>
             <span class="chip"><strong>Provenance</strong> {escape(provenance_chip)}</span>
+            <span class="chip"><strong>Audit</strong> {audit_chip}</span>
           </div>
         </section>
         <aside class="hero-side" data-section="adapter-boundary">
@@ -989,6 +1082,12 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
           </div>
           <div class="note">
             {escape(" • ".join(state.adapter_boundary.guarantees))}
+          </div>
+          <div class="note {'warn' if not audit_report.release_gate_passed else ''}">
+            <strong>Evaluation hardening</strong>
+            <div>Release gate: {escape('passed' if audit_report.release_gate_passed else 'blocked')}</div>
+            <div>Hardening status: {escape(audit_report.hardening_status)}</div>
+            <div>Failure reason: {escape(audit_report.failure_reason)}</div>
           </div>
         </aside>
       </header>
@@ -1180,6 +1279,67 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
           </div>
         </section>
 
+        <section class="card" data-section="evaluation-audit">
+          <h2>Audit report</h2>
+          <div class="stack">
+            <div class="note">
+              <strong>Release gate / hardening</strong>
+              <div>Release gate: {escape('passed' if audit_report.release_gate_passed else 'blocked')}</div>
+              <div>Hardening status: {escape(audit_report.hardening_status)}</div>
+              <div>Generated at: {escape(_format_timestamp(audit_report.generated_at))}</div>
+            </div>
+            <div class="note warn">
+              <strong>Failure reason</strong>
+              <div>{escape(audit_report.failure_reason)}</div>
+            </div>
+            <div class="detail-grid">
+              {''.join(_render_audit_dimension_item(name, score, audit_report.release_gate_passed) for name, score in audit_report.dimension_scores.items())}
+            </div>
+            <div class="detail-grid">
+              {_render_audit_check_group("Source provenance checks", audit_report.source_traceability_checks)}
+              {_render_audit_check_group("Memory utility checks", audit_report.memory_utility_checks)}
+              {_render_audit_check_group("Checkpoint effectiveness", audit_report.checkpoint_effectiveness_checks)}
+            </div>
+          </div>
+        </section>
+
+        <section class="card" data-section="replay-trace">
+          <h2>Replay trace</h2>
+          <div class="kv-list">
+            <div class="kv"><span>Runtime events</span><code>{audit_report.trace_replay.runtime_event_count}</code></div>
+            <div class="kv"><span>Provenance records</span><code>{audit_report.trace_replay.provenance_record_count}</code></div>
+            <div class="kv"><span>Version history entries</span><code>{audit_report.trace_replay.version_history_count}</code></div>
+            <div class="kv"><span>Event types</span><code>{escape(' | '.join(audit_report.trace_replay.runtime_event_types))}</code></div>
+            <div class="kv"><span>Provenance chain</span><code>{escape(' | '.join(audit_report.trace_replay.provenance_chain_ids))}</code></div>
+            <div class="kv"><span>Version states</span><code>{escape(' | '.join(audit_report.trace_replay.version_history_states))}</code></div>
+            <div class="kv"><span>Latest version</span><code>{escape(str(audit_report.trace_replay.latest_version_id))}</code></div>
+            <div class="kv"><span>Replay order</span><code>{escape(' → '.join(audit_report.trace_replay.replay_order))}</code></div>
+            <div class="kv"><span>Integrity</span><code>{escape(str(audit_report.trace_replay.provenance_chain_valid).lower())} / {escape(str(audit_report.trace_replay.state_reconstruction_valid).lower())}</code></div>
+          </div>
+        </section>
+
+        <section class="card" data-section="benchmark-layer-status">
+          <h2>Benchmark layer status</h2>
+          <div class="detail-grid">
+            {''.join(_render_benchmark_layer_status(layer) for layer in audit_report.benchmark_layer_statuses)}
+          </div>
+          <div class="note">
+            <strong>Offline responsibilities</strong>
+            <div>{escape(' • '.join(audit_report.offline_responsibilities))}</div>
+          </div>
+          <div class="note">
+            <strong>Online responsibilities</strong>
+            <div>{escape(' • '.join(audit_report.online_responsibilities))}</div>
+          </div>
+        </section>
+
+        <section class="card" data-section="version-diff">
+          <h2>Version diff</h2>
+          <div class="detail-grid">
+            {''.join(_render_version_diff_item(diff) for diff in audit_report.version_diffs)}
+          </div>
+        </section>
+
         <section class="card" data-section="event-timeline">
           <h2>Event timeline</h2>
           <div class="timeline">
@@ -1254,6 +1414,104 @@ def _render_event_item(event: RuntimeEvent) -> str:
         <div>{escape(event.summary)}</div>
         <div class="timeline-meta">{escape(timestamp)} • {escape(event.event_type)} • {escape(event.actor)}</div>
         <div class="timeline-meta">provenance: {escape(provenance)} • state refs: {escape(state_refs)} • payload: {escape(payload_text)}</div>
+      </article>
+    """
+
+
+def _render_audit_dimension_item(name: str, score: float, release_gate_passed: bool) -> str:
+    floors = {
+        "target clarification convergence": 0.80,
+        "baseline placement accuracy": 0.80,
+        "curriculum quality": 0.85,
+        "checkpoint effectiveness": 0.80,
+        "review retention": 0.75,
+        "memory usefulness": 0.70,
+        "source traceability": 1.00,
+        "detach / rollback correctness": 1.00,
+    }
+    floor = floors.get(name, 0.0)
+    passed = score >= floor
+    label = "pass" if passed and release_gate_passed else "blocked" if not passed else "pass"
+    return f"""
+      <article class="detail-card" data-dimension-name="{escape(name)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(name)}</div>
+          <span class="pill {escape(label)}">{escape(label)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Score</span><code>{score:.2f}</code></div>
+          <div class="kv"><span>Floor</span><code>{floor:.2f}</code></div>
+        </div>
+      </article>
+    """
+
+
+def _render_audit_check_group(title: str, checks) -> str:
+    return f"""
+      <article class="detail-card">
+        <div class="detail-head">
+          <div class="detail-title">{escape(title)}</div>
+          <span class="pill">checks</span>
+        </div>
+        <div class="detail-grid">
+          {''.join(_render_audit_check_item(check) for check in checks)}
+        </div>
+      </article>
+    """
+
+
+def _render_audit_check_item(check) -> str:
+    return f"""
+      <article class="detail-card">
+        <div class="detail-head">
+          <div class="detail-title">{escape(check.name)}</div>
+          <span class="pill {escape(check.status)}">{escape(check.status)}</span>
+        </div>
+        <div>{escape(check.summary)}</div>
+      </article>
+    """
+
+
+def _render_benchmark_layer_status(layer) -> str:
+    return f"""
+      <article class="detail-card" data-layer-name="{escape(layer.name)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(layer.name)}</div>
+          <span class="pill {escape(layer.status)}">{escape(layer.status)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Scope</span><code>{escape(layer.scope)}</code></div>
+          <div class="kv"><span>Scenarios</span><code>{escape(' | '.join(layer.scenario_ids))}</code></div>
+        </div>
+        <div class="note">
+          <strong>Evidence</strong>
+          <div>{escape(' • '.join(layer.evidence))}</div>
+          {f'<div>{escape(layer.failure_reason)}</div>' if layer.failure_reason else ''}
+        </div>
+      </article>
+    """
+
+
+def _render_version_diff_item(diff) -> str:
+    base_version = diff.base_version_id or "root"
+    base_status = diff.base_status or "none"
+    changed_fields = ", ".join(diff.changed_fields) or "none"
+    return f"""
+      <article class="detail-card" data-version-id="{escape(diff.version_id)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(diff.version_id)}</div>
+          <span class="pill {escape(diff.change_type)}">{escape(diff.change_type)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Base version</span><code>{escape(base_version)}</code></div>
+          <div class="kv"><span>Base status</span><code>{escape(base_status)}</code></div>
+          <div class="kv"><span>Current status</span><code>{escape(diff.status)}</code></div>
+          <div class="kv"><span>Changed fields</span><code>{escape(changed_fields)}</code></div>
+        </div>
+        <div class="note">
+          <strong>Diff summary</strong>
+          <div>{escape(diff.summary)}</div>
+        </div>
       </article>
     """
 

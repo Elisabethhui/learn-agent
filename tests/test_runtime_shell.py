@@ -48,6 +48,10 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertEqual(state.provenance.recompute_pending_count, 1)
         self.assertEqual(len(state.provenance.source_materials), 2)
         self.assertEqual(len(state.provenance.contribution_records), 3)
+        self.assertTrue(state.evaluation.audit_report.release_gate_passed)
+        self.assertEqual(state.evaluation.audit_report.hardening_status, "release-ready")
+        self.assertEqual(state.evaluation.audit_report.trace_replay.runtime_event_count, 5)
+        self.assertEqual(state.evaluation.audit_report.version_diffs[-1].version_id, "curriculum-001-v3")
         self.assertEqual(len(state.event_log.entries), 5)
         self.assertEqual(state.adapter_boundary.read_methods, ("load_runtime_state()",))
         self.assertEqual(state.adapter_boundary.write_methods, ("append_event(event)",))
@@ -70,6 +74,10 @@ class RuntimeShellTest(unittest.TestCase):
             'data-section="contribution-records"',
             'data-section="source-lineage"',
             'data-section="provenance-state"',
+            'data-section="evaluation-audit"',
+            'data-section="replay-trace"',
+            'data-section="benchmark-layer-status"',
+            'data-section="version-diff"',
             'data-section="event-timeline"',
         ):
             self.assertIn(section, html)
@@ -101,6 +109,12 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertIn("recompute_pending", html)
         self.assertIn("Source chain", html)
         self.assertIn("Source / provenance state", html)
+        self.assertIn("Audit report", html)
+        self.assertIn("Replay trace", html)
+        self.assertIn("Benchmark layer status", html)
+        self.assertIn("Version diff", html)
+        self.assertIn("Release gate / hardening", html)
+        self.assertIn("Failure reason", html)
         self.assertIn("Event timeline", html)
         self.assertIn('data-event-id="evt-0001"', html)
         self.assertIn('data-event-id="evt-0005"', html)

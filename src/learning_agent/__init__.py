@@ -66,8 +66,9 @@ from .runtime_policy import (
     TargetClarificationPolicy,
 )
 from .memory_governance import MemoryDecision, MemoryEntry, MemoryGovernanceStore, MemoryProposal
-from .evaluation import BenchmarkDimensionSpec, BenchmarkLayer, EvaluationBlueprint, EvaluationHarness
-from .evaluation import ReleaseGatePolicy, TraceReplayContract, TraceReplaySnapshot
+from .evaluation import BenchmarkDimensionSpec, BenchmarkLayer, BenchmarkLayerStatus, EvaluationAuditReport
+from .evaluation import EvaluationBlueprint, EvaluationCheckResult, EvaluationHarness, ReleaseGatePolicy
+from .evaluation import TraceReplayContract, TraceReplaySnapshot, VersionDiffSnapshot
 from .retention_matrix import (
     DataClass,
     HardDeleteScope,
@@ -88,6 +89,7 @@ from .runtime_shell import (
     InMemoryLearningAgentAdapter,
     LearningAgentAdapter,
     LearningRuntimeState,
+    EvaluationState,
     MemoryEntryState,
     MemoryState,
     ProvenanceState,
@@ -154,6 +156,9 @@ __all__ = [
     "BenchmarkLayer",
     "BenchmarkDimensionSpec",
     "EvaluationBlueprint",
+    "BenchmarkLayerStatus",
+    "EvaluationAuditReport",
+    "EvaluationCheckResult",
     "EvaluationHarness",
     "DataClass",
     "HardDeleteScope",
@@ -186,6 +191,7 @@ __all__ = [
     "build_baseline_vector",
     "TraceReplayContract",
     "TraceReplaySnapshot",
+    "VersionDiffSnapshot",
     "ReleaseGatePolicy",
     "TombstoneScope",
     "AdapterBoundary",
@@ -198,6 +204,7 @@ __all__ = [
     "InMemoryLearningAgentAdapter",
     "LearningAgentAdapter",
     "LearningRuntimeState",
+    "EvaluationState",
     "MemoryEntryState",
     "MemoryState",
     "ProvenanceState",
