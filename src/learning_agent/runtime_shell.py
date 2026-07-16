@@ -32,6 +32,27 @@ class CurrentTargetState:
 
 
 @dataclass(frozen=True)
+class TargetRevisionRecordState:
+    revision_id: str
+    mode: str
+    state: str
+    from_target_id: str
+    from_label: str
+    to_target_id: str
+    to_label: str
+    rationale: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class TargetRevisionState:
+    revision_mode: str
+    incoming_target: CurrentTargetState
+    revision_history: tuple[TargetRevisionRecordState, ...]
+    revision_chain_note: str
+
+
+@dataclass(frozen=True)
 class BaselineState:
     baseline_id: str
     status: str
@@ -39,6 +60,16 @@ class BaselineState:
     rubric_summary: tuple[str, ...]
     diagnostic_notes: tuple[str, ...]
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class CurriculumVersionState:
+    version_id: str
+    status: str
+    revision_mode: str | None
+    parent_version_id: str | None
+    target_label: str
+    note: str
 
 
 @dataclass(frozen=True)
@@ -51,14 +82,29 @@ class CurriculumState:
     next_action: str
     checkpoint_state: str
     review_state: str
+    version_chain: tuple[CurriculumVersionState, ...]
     execution: CurriculumExecutionSnapshot
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class MemoryEntryState:
+    memory_id: str
+    storage_tier: str
+    stability: str
+    visibility: str
+    status: str
+    bucket: str
+    content: str
+    scope: str
+    provenance_refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
 class MemoryState:
     short_term_summary: tuple[str, ...]
     long_term_summary: tuple[str, ...]
+    entries: tuple[MemoryEntryState, ...]
     validation_state: str
     visibility_state: str
     retention_note: str
@@ -142,6 +188,7 @@ class RuntimeEventLog:
 class LearningRuntimeState:
     target_flow: TargetFlowSnapshot
     current_target: CurrentTargetState
+    target_revision: TargetRevisionState
     baseline: BaselineState
     curriculum: CurriculumState
     memory: MemoryState
@@ -186,6 +233,80 @@ def build_mock_runtime_state(
     curriculum_execution = curriculum_orchestrator.build_execution_snapshot(
         curriculum_plan,
         current_stage=curriculum_plan.entry_stage,
+    )
+    current_target_label = target_flow.recommended_target.label if target_flow.recommended_target else target_flow.resolved_target
+    current_target = CurrentTargetState(
+        target_id=target_flow.request.target_id,
+        label=current_target_label,
+        status="stable",
+        confidence=target_flow.recommended_target.confidence if target_flow.recommended_target else 0.72,
+        source="candidate fallback recommendation",
+        updated_at=timestamp,
+        provenance_refs=("issue:02-target-clarification", f"target:{target_flow.request.target_id}"),
+    )
+    incoming_target = CurrentTargetState(
+        target_id="target-revision-002",
+        label="Learn backend systems",
+        status="incoming",
+        confidence=0.63,
+        source="user revision proposal",
+        updated_at=timestamp,
+        provenance_refs=("issue:05-target-revision-and-curriculum-versioning", "target:target-revision-002"),
+    )
+    target_revision = TargetRevisionState(
+        revision_mode="branch",
+        incoming_target=incoming_target,
+        revision_history=(
+            TargetRevisionRecordState(
+                revision_id="target-revision-001",
+                mode="refine",
+                state="current",
+                from_target_id="target-clarified-001",
+                from_label="Learn AI",
+                to_target_id=current_target.target_id,
+                to_label=current_target.label,
+                rationale="tightened the vague goal into an executable target",
+                created_at=timestamp,
+            ),
+            TargetRevisionRecordState(
+                revision_id="target-revision-002",
+                mode="branch",
+                state="incoming",
+                from_target_id=current_target.target_id,
+                from_label=current_target.label,
+                to_target_id=incoming_target.target_id,
+                to_label=incoming_target.label,
+                rationale="preserve the current line while opening a new branch",
+                created_at=timestamp,
+            ),
+        ),
+        revision_chain_note="The incoming target is carried as a read-only proposal while the current target remains active.",
+    )
+    version_chain = (
+        CurriculumVersionState(
+            version_id="curriculum-001-v3",
+            status="active",
+            revision_mode="branch",
+            parent_version_id="curriculum-001-v2",
+            target_label=incoming_target.label,
+            note="active branch version",
+        ),
+        CurriculumVersionState(
+            version_id="curriculum-001-v2",
+            status="superseded",
+            revision_mode="refine",
+            parent_version_id="curriculum-001-v1",
+            target_label=current_target.label,
+            note="previous version retained in history",
+        ),
+        CurriculumVersionState(
+            version_id="curriculum-001-v1",
+            status="branched",
+            revision_mode=None,
+            parent_version_id=None,
+            target_label="Learn AI",
+            note="root curriculum version",
+        ),
     )
     adapter_boundary = AdapterBoundary(
         name="learning-agent runtime shell",
@@ -344,19 +465,10 @@ def build_mock_runtime_state(
             recompute_flag=True,
         ),
     )
-
-    candidate_target = target_flow.recommended_target.label if target_flow.recommended_target else target_flow.resolved_target
     return LearningRuntimeState(
         target_flow=target_flow,
-        current_target=CurrentTargetState(
-            target_id=target_flow.request.target_id,
-            label=candidate_target,
-            status="stable",
-            confidence=target_flow.recommended_target.confidence if target_flow.recommended_target else 0.72,
-            source="candidate fallback recommendation",
-            updated_at=timestamp,
-            provenance_refs=("issue:02-target-clarification", f"target:{target_flow.request.target_id}"),
-        ),
+        current_target=current_target,
+        target_revision=target_revision,
         baseline=BaselineState(
             baseline_id=target_flow.baseline_vector.baseline_id,
             status="diagnostic",
@@ -371,12 +483,13 @@ def build_mock_runtime_state(
         curriculum=CurriculumState(
             curriculum_id="curriculum-001",
             lifecycle_state="draft",
-            version="v0-shell",
+            version=version_chain[0].version_id,
             entry_stage=curriculum_plan.entry_stage,
             current_stage=curriculum_execution.current_stage,
             next_action="await curriculum orchestrator",
             checkpoint_state=f"{curriculum_execution.current_stage} checkpoint scheduled",
             review_state=curriculum_execution.review_status,
+            version_chain=version_chain,
             execution=curriculum_execution,
             updated_at=timestamp,
         ),
@@ -386,11 +499,47 @@ def build_mock_runtime_state(
                 "no durable memory promotion in this issue",
             ),
             long_term_summary=(
-                "no validated long-term memory yet",
+                "stable long-term memory is gated by validation",
+                "superseded and tombstoned entries remain inspectable history",
+            ),
+            entries=(
+                MemoryEntryState(
+                    memory_id="memory-001",
+                    storage_tier="short-term",
+                    stability="transient",
+                    visibility="shared",
+                    status="active",
+                    bucket="transient",
+                    content="session-local clarification notes",
+                    scope="session",
+                    provenance_refs=("clarification:round-5",),
+                ),
+                MemoryEntryState(
+                    memory_id="memory-002",
+                    storage_tier="long-term",
+                    stability="stable",
+                    visibility="shared",
+                    status="active",
+                    bucket="stable",
+                    content="The learner prefers worked examples before abstract summaries.",
+                    scope="global",
+                    provenance_refs=("memory:promotion-001",),
+                ),
+                MemoryEntryState(
+                    memory_id="memory-003",
+                    storage_tier="long-term",
+                    stability="stable",
+                    visibility="isolated",
+                    status="deleted",
+                    bucket="tombstone",
+                    content="A private preference was deleted after correction.",
+                    scope="project-abc",
+                    provenance_refs=("memory:delete-001",),
+                ),
             ),
             validation_state="unvalidated",
-            visibility_state="mixed: short-term visible, long-term empty",
-            retention_note="long-term memory remains gated by later governance logic",
+            visibility_state="mixed: short-term visible, long-term gated, tombstones retained for audit",
+            retention_note="long-term memory remains gated by validation and explicit isolation",
             updated_at=timestamp,
         ),
         provenance=ProvenanceState(
@@ -415,6 +564,11 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
     clarification_chip = f"{state.target_flow.clarification_result.rounds_used}/{len(state.target_flow.request.clarification_rounds)} rounds"
     curriculum_chip = f"{escape(state.curriculum.lifecycle_state)} curriculum"
     memory_chip = escape(state.memory.validation_state)
+    revision_chip = escape(state.target_revision.revision_mode)
+    stable_count = sum(entry.bucket == "stable" for entry in state.memory.entries)
+    transient_count = sum(entry.bucket == "transient" for entry in state.memory.entries)
+    tombstone_count = sum(entry.bucket == "tombstone" for entry in state.memory.entries)
+    memory_bucket_chip = f"{stable_count} stable / {transient_count} transient / {tombstone_count} tombstone"
     provenance_chip = f"{state.provenance.attached_count} attached / {state.provenance.detached_count} detached"
 
     return f"""<!doctype html>
@@ -660,9 +814,27 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
       }}
 
       .pill.detached,
-      .pill.recompute_pending {{
+      .pill.recompute_pending,
+      .pill.incoming,
+      .pill.transient {{
         border-color: rgba(255, 211, 127, 0.35);
         color: var(--warn);
+      }}
+
+      .pill.current,
+      .pill.active,
+      .pill.stable,
+      .pill.branched {{
+        border-color: rgba(136, 230, 168, 0.32);
+        color: var(--good);
+      }}
+
+      .pill.superseded,
+      .pill.archived,
+      .pill.tombstone,
+      .pill.deleted {{
+        border-color: rgba(255, 155, 155, 0.32);
+        color: var(--bad);
       }}
 
       .chain {{
@@ -803,6 +975,8 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
             <span class="chip"><strong>Clarification</strong> {escape(clarification_chip)}</span>
             <span class="chip"><strong>Curriculum</strong> {escape(curriculum_chip)}</span>
             <span class="chip"><strong>Memory</strong> {escape(memory_chip)}</span>
+            <span class="chip"><strong>Revision</strong> {revision_chip}</span>
+            <span class="chip"><strong>Memory buckets</strong> {escape(memory_bucket_chip)}</span>
             <span class="chip"><strong>Provenance</strong> {escape(provenance_chip)}</span>
           </div>
         </section>
@@ -830,6 +1004,30 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
             <div class="kv"><span>Confidence</span><code>{state.current_target.confidence:.2f}</code></div>
             <div class="kv"><span>Source</span><code>{escape(state.current_target.source)}</code></div>
             <div class="kv"><span>Provenance</span><code>{escape(", ".join(state.current_target.provenance_refs))}</code></div>
+          </div>
+        </section>
+
+        <section class="card" data-section="target-revision-history">
+          <h2>Target revision history</h2>
+          <div class="stack">
+            <div class="note">
+              <strong>Current target</strong>
+              <div>{escape(state.current_target.target_id)} · {escape(state.current_target.label)}</div>
+              <div>{escape(state.current_target.status)} · {state.current_target.confidence:.2f}</div>
+            </div>
+            <div class="note warn">
+              <strong>Incoming target</strong>
+              <div>{escape(state.target_revision.incoming_target.target_id)} · {escape(state.target_revision.incoming_target.label)}</div>
+              <div>{escape(state.target_revision.incoming_target.status)} · {state.target_revision.incoming_target.confidence:.2f}</div>
+              <div>{escape(state.target_revision.incoming_target.source)}</div>
+            </div>
+            <div class="detail-grid">
+              {''.join(_render_target_revision_item(record) for record in state.target_revision.revision_history)}
+            </div>
+            <div class="note">
+              <strong>Revision chain note</strong>
+              <div>{escape(state.target_revision.revision_chain_note)}</div>
+            </div>
           </div>
         </section>
 
@@ -892,6 +1090,13 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
           </div>
         </section>
 
+        <section class="card" data-section="curriculum-version-chain">
+          <h2>Curriculum version chain</h2>
+          <div class="detail-grid">
+            {''.join(_render_curriculum_version_item(version) for version in state.curriculum.version_chain)}
+          </div>
+        </section>
+
         <section class="card" data-section="curriculum-execution">
           <h2>Curriculum execution</h2>
           <div class="stack">
@@ -927,6 +1132,14 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
             <div class="note">
               <strong>Long-term</strong>
               <div>{escape(" • ".join(state.memory.long_term_summary))}</div>
+            </div>
+            <div class="note">
+              <strong>Stable / transient / tombstone</strong>
+              <div>{escape(memory_bucket_chip)}</div>
+              <div>{escape(state.memory.retention_note)}</div>
+            </div>
+            <div class="detail-grid">
+              {''.join(_render_memory_entry_item(entry) for entry in state.memory.entries)}
             </div>
             <div class="kv"><span>Validation</span><code>{escape(state.memory.validation_state)}</code></div>
             <div class="kv"><span>Visibility</span><code>{escape(state.memory.visibility_state)}</code></div>
@@ -1128,6 +1341,71 @@ def _render_stage_execution_item(stage: "CurriculumStageExecution") -> str:
           <div>{escape(" / ".join(stage.checkpoint_plan.pass_criteria))}</div>
           <div>{escape(" / ".join(f"{threshold:.2f}" for threshold in stage.checkpoint_plan.pass_thresholds))}</div>
           <div>{escape(" -> ".join(stage.checkpoint_plan.remediation_steps))}</div>
+        </div>
+      </article>
+    """
+
+
+def _render_target_revision_item(record: TargetRevisionRecordState) -> str:
+    return f"""
+      <article class="detail-card" data-target-revision-id="{escape(record.revision_id)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(record.revision_id)}</div>
+          <span class="pill {escape(record.state)}">{escape(record.state)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Mode</span><code>{escape(record.mode)}</code></div>
+          <div class="kv"><span>From</span><code>{escape(record.from_target_id)}</code></div>
+          <div class="kv"><span>To</span><code>{escape(record.to_target_id)}</code></div>
+          <div class="kv"><span>Created</span><code>{escape(_format_timestamp(record.created_at))}</code></div>
+        </div>
+        <div class="note">
+          <strong>Revision path</strong>
+          <div>{escape(record.from_label)} -> {escape(record.to_label)}</div>
+          <div>{escape(record.rationale)}</div>
+        </div>
+      </article>
+    """
+
+
+def _render_curriculum_version_item(version: CurriculumVersionState) -> str:
+    parent = version.parent_version_id or "none"
+    mode = version.revision_mode or "root"
+    return f"""
+      <article class="detail-card" data-curriculum-version-id="{escape(version.version_id)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(version.version_id)}</div>
+          <span class="pill {escape(version.status)}">{escape(version.status)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Mode</span><code>{escape(mode)}</code></div>
+          <div class="kv"><span>Parent</span><code>{escape(parent)}</code></div>
+          <div class="kv"><span>Target</span><code>{escape(version.target_label)}</code></div>
+        </div>
+        <div class="chain"><strong>History note</strong> {escape(version.note)}</div>
+      </article>
+    """
+
+
+def _render_memory_entry_item(entry: MemoryEntryState) -> str:
+    provenance = ", ".join(entry.provenance_refs) or "none"
+    return f"""
+      <article class="detail-card" data-memory-id="{escape(entry.memory_id)}">
+        <div class="detail-head">
+          <div class="detail-title">{escape(entry.memory_id)}</div>
+          <span class="pill {escape(entry.bucket)}">{escape(entry.bucket)}</span>
+        </div>
+        <div class="kv-list">
+          <div class="kv"><span>Tier</span><code>{escape(entry.storage_tier)}</code></div>
+          <div class="kv"><span>Stability</span><code>{escape(entry.stability)}</code></div>
+          <div class="kv"><span>Visibility</span><code>{escape(entry.visibility)}</code></div>
+          <div class="kv"><span>Status</span><code>{escape(entry.status)}</code></div>
+          <div class="kv"><span>Scope</span><code>{escape(entry.scope)}</code></div>
+        </div>
+        <div class="note">
+          <strong>Content</strong>
+          <div>{escape(entry.content)}</div>
+          <div>Provenance: {escape(provenance)}</div>
         </div>
       </article>
     """

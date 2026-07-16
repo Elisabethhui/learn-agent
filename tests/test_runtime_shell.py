@@ -23,6 +23,20 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertEqual(state.curriculum.lifecycle_state, "draft")
         self.assertEqual(state.curriculum.current_stage, "Core")
         self.assertEqual(state.curriculum.execution.current_stage, "Core")
+        self.assertEqual(state.target_revision.revision_mode, "branch")
+        self.assertEqual(state.target_revision.incoming_target.status, "incoming")
+        self.assertEqual(
+            [revision.state for revision in state.target_revision.revision_history],
+            ["current", "incoming"],
+        )
+        self.assertEqual(
+            [version.status for version in state.curriculum.version_chain],
+            ["active", "superseded", "branched"],
+        )
+        self.assertEqual(
+            [entry.bucket for entry in state.memory.entries],
+            ["transient", "stable", "tombstone"],
+        )
         self.assertEqual(
             [stage.stage_status for stage in state.curriculum.execution.stage_progression],
             ["completed", "current", "upcoming", "upcoming", "upcoming"],
@@ -45,9 +59,11 @@ class RuntimeShellTest(unittest.TestCase):
         for section in (
             'data-section="adapter-boundary"',
             'data-section="current-target"',
+            'data-section="target-revision-history"',
             'data-section="target-clarification"',
             'data-section="baseline"',
             'data-section="curriculum-state"',
+            'data-section="curriculum-version-chain"',
             'data-section="curriculum-execution"',
             'data-section="memory-state"',
             'data-section="source-materials"',
@@ -59,6 +75,8 @@ class RuntimeShellTest(unittest.TestCase):
             self.assertIn(section, html)
 
         self.assertIn("Current target", html)
+        self.assertIn("Target revision history", html)
+        self.assertIn("Incoming target", html)
         self.assertIn("Clarification conversation", html)
         self.assertIn("Candidate targets", html)
         self.assertIn("Recommended target", html)
@@ -66,12 +84,14 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertIn("Target converged", html)
         self.assertIn("Baseline result", html)
         self.assertIn("Curriculum state", html)
+        self.assertIn("Curriculum version chain", html)
         self.assertIn("Curriculum execution", html)
         self.assertIn("Curriculum progression", html)
         self.assertIn("Checkpoint list", html)
         self.assertIn("Review status", html)
         self.assertIn("Remediation status", html)
         self.assertIn("Memory state", html)
+        self.assertIn("Stable / transient / tombstone", html)
         self.assertIn("资料列表", html)
         self.assertIn("Contribution record", html)
         self.assertIn("来源链路", html)

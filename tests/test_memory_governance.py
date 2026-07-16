@@ -23,7 +23,7 @@ class MemoryGovernanceTest(unittest.TestCase):
         self.assertEqual(decision.destination, "long-term")
         self.assertIn("stable", decision.reason)
 
-        entry = store.submit(proposal)
+        entry = store.promote(proposal)
         self.assertEqual(entry.memory_id, "memory-01")
         self.assertEqual(entry.storage_tier, "long-term")
         self.assertEqual(store.view("memory-01").content, proposal.content)
@@ -46,6 +46,34 @@ class MemoryGovernanceTest(unittest.TestCase):
         self.assertEqual(deleted.status, "deleted")
         self.assertEqual(store.view("memory-01", version=1).status, "superseded")
         self.assertEqual(store.active_entries(), ())
+
+    def test_supersede_and_archive_keep_history_but_remove_active_memory(self) -> None:
+        store = MemoryGovernanceStore()
+
+        proposal = MemoryProposal(
+            memory_id="memory-archive-01",
+            content="The learner asked to remember a stable preference.",
+            sensitivity="stable",
+            validation_count=LEARNING_RUNTIME_POLICY.memory.validation_count_for_promotion,
+            user_confirmed=True,
+            provenance=("session-02", "user-confirmation"),
+        )
+
+        entry = store.promote(proposal)
+        superseded = store.supersede(
+            "memory-archive-01",
+            content="The learner prefers worked examples before abstract summaries.",
+            rationale="User clarified the preference.",
+        )
+        archived = store.archive("memory-archive-01", rationale="Retire the active copy but keep the audit trail.")
+
+        self.assertEqual(entry.version, 1)
+        self.assertEqual(superseded.version, 2)
+        self.assertEqual(archived.status, "archived")
+        self.assertEqual(store.view("memory-archive-01", version=1).status, "superseded")
+        self.assertEqual(store.view("memory-archive-01", version=2).status, "archived")
+        self.assertEqual(store.active_entries(), ())
+        self.assertEqual(store.retrievable_entries(), ())
 
     def test_sensitive_memory_stays_out_of_general_long_term_retrieval_unless_explicitly_requested(self) -> None:
         store = MemoryGovernanceStore()

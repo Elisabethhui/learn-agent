@@ -8,7 +8,7 @@ from .runtime_policy import LEARNING_RUNTIME_POLICY
 
 MemorySensitivity = Literal["stable", "sensitive"]
 MemoryVisibility = Literal["shared", "isolated"]
-MemoryStatus = Literal["active", "superseded", "deleted"]
+MemoryStatus = Literal["active", "superseded", "archived", "deleted"]
 MemoryDestination = Literal["short-term", "long-term", "isolated-long-term", "discard"]
 
 
@@ -43,6 +43,7 @@ class MemoryEntry:
     provenance: tuple[str, ...]
     superseded_by_version: int | None = None
     correction_reason: str | None = None
+    archive_reason: str | None = None
     deletion_reason: str | None = None
 
 
@@ -113,6 +114,12 @@ class MemoryGovernanceStore:
         self._entries.setdefault(proposal.memory_id, []).append(entry)
         return entry
 
+    def promote(self, proposal: MemoryProposal) -> MemoryEntry:
+        decision = self.decide(proposal)
+        if decision.destination not in ("long-term", "isolated-long-term"):
+            raise ValueError("memory cannot be promoted until it is stable, validated, and user-confirmed when required")
+        return self.submit(proposal)
+
     def view(self, memory_id: str, version: int | None = None) -> MemoryEntry:
         versions = self._entries.get(memory_id)
         if not versions:
@@ -131,6 +138,9 @@ class MemoryGovernanceStore:
         raise KeyError(f"unknown memory version: {memory_id} v{version}")
 
     def correct(self, memory_id: str, content: str, *, rationale: str) -> MemoryEntry:
+        return self.supersede(memory_id, content, rationale=rationale)
+
+    def supersede(self, memory_id: str, content: str, *, rationale: str) -> MemoryEntry:
         current = self.view(memory_id)
         next_version = current.version + 1
         updated = MemoryEntry(
@@ -155,6 +165,16 @@ class MemoryGovernanceStore:
         self._entries[memory_id].append(updated)
         return updated
 
+    def archive(self, memory_id: str, *, rationale: str) -> MemoryEntry:
+        current = self.view(memory_id)
+        archived = replace(
+            current,
+            status="archived",
+            archive_reason=rationale,
+        )
+        self._replace_version(memory_id, current.version, archived)
+        return archived
+
     def delete(self, memory_id: str) -> MemoryEntry:
         current = self.view(memory_id)
         deleted = replace(
@@ -164,6 +184,9 @@ class MemoryGovernanceStore:
         )
         self._replace_version(memory_id, current.version, deleted)
         return deleted
+
+    def tombstone(self, memory_id: str) -> MemoryEntry:
+        return self.delete(memory_id)
 
     def isolate(self, memory_id: str, *, scope: str) -> MemoryEntry:
         current = self.view(memory_id)
