@@ -768,7 +768,11 @@ The four research notes have now established product-level defaults. These shoul
   - workflow evaluation
   - traceability evaluation
   - longitudinal learning evaluation
-- Core metrics should include target clarification convergence, baseline placement accuracy, curriculum alignment, checkpoint false pass / fail, review retention, memory utility, and source traceability / detach correctness.
+- Freeze the corpus as 13 scenarios across the five layers.
+- Core metrics should include target clarification convergence, baseline placement accuracy, curriculum quality, checkpoint effectiveness, review retention, memory utility, source traceability, and detach / rollback correctness.
+- Safety remains a separate guardrail, not part of this frozen benchmark pack.
+- Release requires every dimension to meet its floor and the aggregate score to reach 0.85.
+- Regression is flagged when the aggregate score drops by 0.05 or more, or when any dimension falls below its floor.
 - Treat pedagogical quality, delayed retention, and provenance integrity as primary; style and fluency are secondary.
 
 ### 11.5 Retention matrix
@@ -784,7 +788,6 @@ The four research notes have now established product-level defaults. These shoul
 
 ## 14. Research Needed
 
-- Exact benchmark corpus composition and release threshold.
 - Exact prompt shapes for target clarification and quiz generation.
 
 ## 15. Prototype Needed

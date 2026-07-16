@@ -66,8 +66,8 @@ from .runtime_policy import (
     TargetClarificationPolicy,
 )
 from .memory_governance import MemoryDecision, MemoryEntry, MemoryGovernanceStore, MemoryProposal
-from .evaluation import BenchmarkLayer, EvaluationBlueprint, EvaluationHarness, TraceReplayContract
-from .evaluation import TraceReplaySnapshot
+from .evaluation import BenchmarkDimensionSpec, BenchmarkLayer, EvaluationBlueprint, EvaluationHarness
+from .evaluation import ReleaseGatePolicy, TraceReplayContract, TraceReplaySnapshot
 from .retention_matrix import (
     DataClass,
     HardDeleteScope,
@@ -118,6 +118,7 @@ __all__ = [
     "MemoryProposal",
     "MemoryTimingPolicy",
     "BenchmarkLayer",
+    "BenchmarkDimensionSpec",
     "EvaluationBlueprint",
     "EvaluationHarness",
     "DataClass",
@@ -151,5 +152,6 @@ __all__ = [
     "build_baseline_vector",
     "TraceReplayContract",
     "TraceReplaySnapshot",
+    "ReleaseGatePolicy",
     "TombstoneScope",
 ]

@@ -139,7 +139,7 @@ Build a production-grade learning agent that helps a user clarify an intended le
 - Keep long-term memory stable and useful only.
 - Distinguish low-risk, medium-risk, and high-risk domains.
 - Recognize legal, medical, financial, and general learning domains as separate handling cases when needed.
-- Evaluate the learning system with layered benchmarks covering target clarification, baseline placement, curriculum quality, checkpoint effectiveness, review retention, memory usefulness, source traceability, and safety.
+- Evaluate the learning system with layered benchmarks covering target clarification, baseline placement, curriculum quality, checkpoint effectiveness, review retention, memory usefulness, source traceability, and detach / rollback correctness, with safety treated as a separate guardrail.
 
 ### 5.14 External source strategy
 - Handle external retrieval through a versioned contribution graph.
@@ -206,6 +206,11 @@ Default lifecycle contract:
 | Review probe | 256 | Token-saving | Ask one short question with immediate feedback and no full retest |
 | Evaluation | 768 | Token-saving | Run sampled trace-based evaluation and skip exhaustive benchmark expansion |
 
+- The frozen evaluation pack uses five layers and 13 scenarios: offline rubric evaluation, interactive tutoring evaluation, workflow evaluation, traceability evaluation, and longitudinal learning evaluation.
+- The frozen benchmark dimensions are target clarification convergence, baseline placement accuracy, curriculum quality, checkpoint effectiveness, review retention, memory usefulness, source traceability, and detach / rollback correctness.
+- Release requires every dimension to meet its floor and the overall score to reach 0.85; source traceability and detach / rollback correctness are hard-fail dimensions.
+- Regression is flagged when the overall score drops by 0.05 or more, or when any dimension falls below its floor.
+
 ## 6. User Stories
 
 - As a user with a vague goal, I want the agent to help me clarify what I should learn.
@@ -247,6 +252,7 @@ Source Material -> Raw Zone -> Extraction -> Chunking -> Signal Extraction -> Dr
 - Measure whether review probes retain signal.
 - Measure whether source contributions can be traced and detached.
 - Measure whether long-term memory improves future planning without pollution.
+- Measure whether the frozen benchmark pack and release gate remain stable under regression runs.
 
 ## 9. Security and Safety
 

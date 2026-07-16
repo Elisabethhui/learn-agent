@@ -154,7 +154,7 @@ These definitions exist to keep the knowledge model stable. The same words shoul
 - Default: preserve a complete curriculum lifecycle state machine.
 - Default: define clear retention, deletion, export, and migration rules for all data classes.
 - Default: evaluate the whole system with structured traces, metrics, and sampled evaluation.
-- Default: evaluate the system with layered benchmarks covering target clarification, baseline placement, curriculum quality, checkpoint effectiveness, review retention, memory usefulness, source traceability, and safety.
+- Default: evaluate the system with layered benchmarks covering target clarification, baseline placement, curriculum quality, checkpoint effectiveness, review retention, memory usefulness, source traceability, and detach / rollback correctness, with safety treated as a separate guardrail.
 
 ### 3.14 Retention policy boundaries and domain taxonomy minimum labels
 - Default: source material, drafts, canonical knowledge, and short-term memory should have distinct retention behavior.
@@ -223,6 +223,12 @@ These definitions exist to keep the knowledge model stable. The same words shoul
 | Draft assembly | 1536 tokens | Yes, with this default frozen | Emit knowledge-point skeletons; defer canonical rewriting when the budget is tight |
 | Review probe | 256 tokens | No | Ask one short question with immediate feedback and no full retest |
 | Evaluation | 768 tokens | Yes, with this default frozen | Run sampled trace-based evaluation and skip exhaustive benchmark expansion |
+
+- The frozen evaluation pack uses five layers and 13 scenarios.
+- The frozen benchmark dimensions are target clarification convergence, baseline placement accuracy, curriculum quality, checkpoint effectiveness, review retention, memory usefulness, source traceability, and detach / rollback correctness.
+- Release requires every dimension to meet its floor and the overall score to reach 0.85.
+- Source traceability and detach / rollback correctness are hard-fail dimensions.
+- Regression is flagged when the overall score drops by 0.05 or more, or when any dimension falls below its floor.
 
 ## 4. Default Recommendation Table
 

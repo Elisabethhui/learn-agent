@@ -10,6 +10,61 @@ class BenchmarkLayer:
     name: str
     scope: str
     primary_metrics: tuple[str, ...]
+    scenario_ids: tuple[str, ...]
+    sampling_rule: str
+    acceptance_criteria: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BenchmarkDimensionSpec:
+    name: str
+    acceptance_criteria: tuple[str, ...]
+    minimum_score: float
+    scenario_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReleaseGatePolicy:
+    release_threshold: float
+    regression_threshold: float
+    dimension_floors: Mapping[str, float]
+    hard_fail_dimensions: tuple[str, ...]
+
+    def overall_score(self, scores: Mapping[str, float]) -> float:
+        values = [scores[dimension] for dimension in self.dimension_floors]
+        if not values:
+            raise ValueError("release gate requires at least one scored dimension")
+        return sum(values) / len(values)
+
+    def can_release(self, scores: Mapping[str, float]) -> bool:
+        if any(dimension not in scores for dimension in self.dimension_floors):
+            return False
+
+        for dimension, floor in self.dimension_floors.items():
+            if scores[dimension] < floor:
+                return False
+
+        if any(scores[dimension] < 1.0 for dimension in self.hard_fail_dimensions):
+            return False
+
+        return self.overall_score(scores) >= self.release_threshold
+
+    def is_regression(self, previous_scores: Mapping[str, float], current_scores: Mapping[str, float]) -> bool:
+        if any(dimension not in previous_scores or dimension not in current_scores for dimension in self.dimension_floors):
+            raise KeyError("regression comparison requires all scored dimensions")
+
+        previous = self.overall_score(previous_scores)
+        current = self.overall_score(current_scores)
+        if previous - current >= self.regression_threshold:
+            return True
+
+        for dimension, floor in self.dimension_floors.items():
+            if current_scores[dimension] < floor:
+                return True
+            if previous_scores[dimension] - current_scores[dimension] >= self.regression_threshold:
+                return True
+
+        return False
 
 
 @dataclass(frozen=True)
@@ -24,13 +79,16 @@ class TraceReplayContract:
 @dataclass(frozen=True)
 class EvaluationBlueprint:
     benchmark_layers: tuple[BenchmarkLayer, ...]
+    benchmark_dimensions: tuple[BenchmarkDimensionSpec, ...]
     core_metrics: tuple[str, ...]
+    guardrail_metrics: tuple[str, ...]
     offline_responsibilities: tuple[str, ...]
     online_responsibilities: tuple[str, ...]
     trace_replay: TraceReplayContract
     source_traceability_checks: tuple[str, ...]
     memory_utility_checks: tuple[str, ...]
     checkpoint_effectiveness_checks: tuple[str, ...]
+    release_gate: ReleaseGatePolicy
 
 
 @dataclass(frozen=True)
@@ -58,6 +116,17 @@ class EvaluationHarness:
                     "baseline placement accuracy",
                     "curriculum quality",
                 ),
+                scenario_ids=(
+                    "clarification-vague-target",
+                    "baseline-diagnostic-vector",
+                    "curriculum-ordering",
+                ),
+                sampling_rule="run the full fixed corpus on every release candidate and every schema change",
+                acceptance_criteria=(
+                    "target intent converges by round five",
+                    "baseline placement matches the diagnostic vector",
+                    "curriculum stays prerequisite-first and actionable",
+                ),
             ),
             BenchmarkLayer(
                 name="interactive tutoring evaluation",
@@ -66,6 +135,17 @@ class EvaluationHarness:
                     "target clarification convergence",
                     "checkpoint effectiveness",
                     "review retention",
+                ),
+                scenario_ids=(
+                    "checkpoint-false-pass",
+                    "checkpoint-false-fail",
+                    "review-delayed-probe",
+                ),
+                sampling_rule="run the full corpus on release candidates; use a half-sample for routine regression runs",
+                acceptance_criteria=(
+                    "checkpointing separates mastery from non-mastery",
+                    "review probes stay lightweight and delayed",
+                    "feedback changes later recall or transfer",
                 ),
             ),
             BenchmarkLayer(
@@ -76,14 +156,33 @@ class EvaluationHarness:
                     "checkpoint effectiveness",
                     "memory usefulness",
                 ),
+                scenario_ids=(
+                    "curriculum-end-to-end",
+                    "memory-noise-rejection",
+                ),
+                sampling_rule="run the full corpus on release candidates; sample by changed workflow surface during routine regression",
+                acceptance_criteria=(
+                    "end-to-end flow reaches the right stage",
+                    "memory improves later personalization without pollution",
+                ),
             ),
             BenchmarkLayer(
                 name="traceability evaluation",
                 scope="offline",
                 primary_metrics=(
                     "source traceability",
-                    "detach correctness",
+                    "detach / rollback correctness",
                     "replayability",
+                ),
+                scenario_ids=(
+                    "source-lineage-audit",
+                    "detach-rollback-cycle",
+                ),
+                sampling_rule="always run the full corpus when provenance, version history, or storage semantics change",
+                acceptance_criteria=(
+                    "every canonical output preserves source lineage",
+                    "detach removes active influence without losing provenance",
+                    "rollback and restore preserve history",
                 ),
             ),
             BenchmarkLayer(
@@ -94,7 +193,100 @@ class EvaluationHarness:
                     "memory usefulness",
                     "adaptation under live usage",
                 ),
+                scenario_ids=(
+                    "review-transfer-retention",
+                    "memory-useful-promotion",
+                    "target-change-adaptation",
+                ),
+                sampling_rule="run the full corpus on release candidates and a staged sample on scheduled regressions",
+                acceptance_criteria=(
+                    "delayed probes hold signal",
+                    "adaptation after target change retains relevant history",
+                    "memory remains useful over time",
+                ),
             ),
+        )
+
+        benchmark_dimensions = (
+            BenchmarkDimensionSpec(
+                name="target clarification convergence",
+                acceptance_criteria=(
+                    "clarification converges by round five",
+                    "the final target is stable and actionable",
+                ),
+                minimum_score=0.80,
+                scenario_ids=("clarification-vague-target",),
+            ),
+            BenchmarkDimensionSpec(
+                name="baseline placement accuracy",
+                acceptance_criteria=(
+                    "the diagnostic vector matches the learner's starting level",
+                    "placement reflects prerequisites, misconceptions, and readiness",
+                ),
+                minimum_score=0.80,
+                scenario_ids=("baseline-diagnostic-vector",),
+            ),
+            BenchmarkDimensionSpec(
+                name="curriculum quality",
+                acceptance_criteria=(
+                    "the plan is prerequisite-first and minimally sufficient",
+                    "units align to the target without unnecessary repetition",
+                ),
+                minimum_score=0.85,
+                scenario_ids=("curriculum-ordering", "curriculum-end-to-end"),
+            ),
+            BenchmarkDimensionSpec(
+                name="checkpoint effectiveness",
+                acceptance_criteria=(
+                    "mastery and non-mastery separate cleanly",
+                    "remediation triggers before rollback on failure",
+                ),
+                minimum_score=0.80,
+                scenario_ids=("checkpoint-false-pass", "checkpoint-false-fail"),
+            ),
+            BenchmarkDimensionSpec(
+                name="review retention",
+                acceptance_criteria=(
+                    "delayed probes remain lightweight",
+                    "later recall or transfer improves after review",
+                ),
+                minimum_score=0.75,
+                scenario_ids=("review-delayed-probe", "review-transfer-retention"),
+            ),
+            BenchmarkDimensionSpec(
+                name="memory usefulness",
+                acceptance_criteria=(
+                    "useful memory improves later tutoring or planning",
+                    "noise is suppressed and scope is preserved",
+                ),
+                minimum_score=0.70,
+                scenario_ids=("memory-noise-rejection", "memory-useful-promotion"),
+            ),
+            BenchmarkDimensionSpec(
+                name="source traceability",
+                acceptance_criteria=(
+                    "every canonical output keeps source lineage intact",
+                    "missing provenance is treated as a failure in canonical paths",
+                ),
+                minimum_score=1.00,
+                scenario_ids=("source-lineage-audit",),
+            ),
+            BenchmarkDimensionSpec(
+                name="detach / rollback correctness",
+                acceptance_criteria=(
+                    "detach removes active influence without losing provenance",
+                    "rollback, restore, and recompute preserve history",
+                ),
+                minimum_score=1.00,
+                scenario_ids=("detach-rollback-cycle",),
+            ),
+        )
+
+        release_gate = ReleaseGatePolicy(
+            release_threshold=0.85,
+            regression_threshold=0.05,
+            dimension_floors={dimension.name: dimension.minimum_score for dimension in benchmark_dimensions},
+            hard_fail_dimensions=("source traceability", "detach / rollback correctness"),
         )
 
         trace_replay = TraceReplayContract(
@@ -112,6 +304,7 @@ class EvaluationHarness:
 
         return EvaluationBlueprint(
             benchmark_layers=benchmark_layers,
+            benchmark_dimensions=benchmark_dimensions,
             core_metrics=(
                 "target clarification convergence",
                 "baseline placement accuracy",
@@ -120,16 +313,18 @@ class EvaluationHarness:
                 "review retention",
                 "memory usefulness",
                 "source traceability",
-                "safety",
+                "detach / rollback correctness",
             ),
+            guardrail_metrics=("safety",),
+            release_gate=release_gate,
             offline_responsibilities=(
                 "target clarification",
                 "baseline placement",
                 "curriculum quality",
-                "checkpoint effectiveness",
                 "source traceability",
             ),
             online_responsibilities=(
+                "checkpoint effectiveness",
                 "review retention",
                 "memory usefulness",
                 "adaptation under live usage",

@@ -222,6 +222,27 @@ The process of generating the baseline profile before curriculum planning begins
 ### System Evaluation
 The broader measurement of whether the agent is converging on the target and learning effectively across sessions.
 
+The frozen evaluation pack uses five layers and 13 scenarios:
+
+- offline rubric evaluation
+- interactive tutoring evaluation
+- workflow evaluation
+- traceability evaluation
+- longitudinal learning evaluation
+
+Core benchmark dimensions:
+
+- target clarification convergence
+- baseline placement accuracy
+- curriculum quality
+- checkpoint effectiveness
+- review retention
+- memory usefulness
+- source traceability
+- detach / rollback correctness
+
+Safety is tracked as a separate guardrail.
+
 ### Domain Safety Policy
 The set of content-level rules that govern how the system handles sensitive or high-risk knowledge domains.
 
@@ -236,6 +257,8 @@ The current defaults are:
 - Memory timing: 24h short-term TTL, 48h clarification-candidate TTL, 7d draft soft-decay, 90d long-term soft-decay, no default long-term hard expiration.
 - Memory promotion: 2 validations or explicit user confirmation.
 - Checkpoint thresholds: coverage 0.80, understanding 0.75, application 0.70.
+- Evaluation release gate: every benchmark dimension must meet its floor, the overall score must reach 0.85, and source traceability plus detach / rollback correctness are hard-fail dimensions.
+- Evaluation regression gate: flag any 0.05 or larger drop in overall score, or any dimension falling below its floor.
 
 ### Knowledge Version
 A versioned record of a canonical knowledge entry so changes can be traced over time.
