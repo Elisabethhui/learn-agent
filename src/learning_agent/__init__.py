@@ -94,6 +94,16 @@ from .runtime_shell import (
     render_dashboard_html,
     serve_dashboard,
 )
+from .target_flow import (
+    MockTargetFlowBackend,
+    TargetConvergenceState,
+    TargetFlowBackend,
+    TargetFlowRequest,
+    TargetFlowSnapshot,
+    build_demo_target_flow_request,
+    build_demo_target_flow_snapshot,
+    build_target_flow_backend,
+)
 
 __all__ = [
     "AdjustmentRule",
@@ -182,6 +192,14 @@ __all__ = [
     "ProvenanceState",
     "RuntimeEvent",
     "RuntimeEventLog",
+    "MockTargetFlowBackend",
+    "TargetConvergenceState",
+    "TargetFlowBackend",
+    "TargetFlowRequest",
+    "TargetFlowSnapshot",
+    "build_demo_target_flow_request",
+    "build_demo_target_flow_snapshot",
+    "build_target_flow_backend",
     "build_dashboard_app",
     "build_mock_runtime_state",
     "render_dashboard_html",

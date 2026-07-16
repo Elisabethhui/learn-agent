@@ -10,6 +10,7 @@ from learning_agent.target_intake import (
     TargetClarifier,
     build_baseline_vector,
 )
+from learning_agent.target_flow import build_demo_target_flow_snapshot
 from learning_agent.runtime_policy import LEARNING_RUNTIME_POLICY
 
 
@@ -171,6 +172,20 @@ class TargetIntakeTest(unittest.TestCase):
         self.assertEqual(vector.curriculum_placement.pace, "moderate")
         self.assertEqual(vector.curriculum_placement.review_focus, "standard spaced review")
         self.assertEqual(vector.representation_tool_familiarity.score, 2)
+
+    def test_target_flow_snapshot_connects_recommendation_to_a_diagnostic_baseline(self) -> None:
+        snapshot = build_demo_target_flow_snapshot()
+
+        self.assertEqual(snapshot.clarification_result.status, "candidate_fallback")
+        self.assertTrue(snapshot.target_converged)
+        self.assertEqual(snapshot.target_convergence_state, "converged")
+        self.assertEqual(len(snapshot.candidate_targets), LEARNING_RUNTIME_POLICY.clarification.fallback_candidate_count)
+        self.assertIsNotNone(snapshot.recommended_target)
+        self.assertEqual(snapshot.resolved_target, snapshot.recommended_target.label)
+        self.assertEqual(snapshot.baseline_vector.baseline_id, "baseline-clarified-001")
+        self.assertEqual(snapshot.baseline_vector.curriculum_placement.start_stage, "core")
+        self.assertIn("prerequisites", snapshot.baseline_vector.dimension_scores())
+        self.assertFalse(hasattr(snapshot.baseline_vector, "overall_score"))
 
 
 if __name__ == "__main__":

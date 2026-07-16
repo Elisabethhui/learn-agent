@@ -8,6 +8,8 @@ from typing import Mapping, Sequence
 
 from wsgiref.simple_server import make_server
 
+from .target_flow import TargetFlowSnapshot, build_demo_target_flow_snapshot
+
 
 @dataclass(frozen=True)
 class AdapterBoundary:
@@ -99,6 +101,7 @@ class RuntimeEventLog:
 
 @dataclass(frozen=True)
 class LearningRuntimeState:
+    target_flow: TargetFlowSnapshot
     current_target: CurrentTargetState
     baseline: BaselineState
     curriculum: CurriculumState
@@ -134,14 +137,15 @@ def build_mock_runtime_state(
     now: datetime | None = None,
 ) -> LearningRuntimeState:
     timestamp = now or datetime(2026, 7, 16, 9, 30, tzinfo=timezone.utc)
+    target_flow = build_demo_target_flow_snapshot()
     adapter_boundary = AdapterBoundary(
         name="learning-agent runtime shell",
         read_methods=("load_runtime_state()",),
         write_methods=("append_event(event)",),
         guarantees=(
             "state is read-only to the UI",
-            "mock and real providers must share the same schema",
-            "business logic stays outside the shell boundary",
+            "mock and real providers must share the same snapshot schema",
+            "clarification and baseline logic stay behind the service boundary",
         ),
     )
 
@@ -150,91 +154,87 @@ def build_mock_runtime_state(
             RuntimeEvent(
                 event_id="evt-0001",
                 occurred_at=timestamp,
-                event_type="target.loaded",
+                event_type="clarification.rounds.recorded",
                 severity="info",
                 actor="system",
-                title="Current target loaded",
-                summary="The shell is showing the current learning target without attempting clarification logic.",
-                provenance_refs=("target:target-001",),
-                state_refs=("target-001",),
-                payload={"surface": "current target"},
+                title="Clarification rounds recorded",
+                summary="The shell is showing the clarification conversation without running clarification logic in the UI.",
+                provenance_refs=("target:clarification-001",),
+                state_refs=("clarification-001",),
+                payload={"surface": "clarification conversation"},
             ),
             RuntimeEvent(
                 event_id="evt-0002",
                 occurred_at=timestamp,
-                event_type="baseline.attached",
+                event_type="clarification.recommended",
                 severity="info",
                 actor="system",
-                title="Baseline snapshot attached",
-                summary="The baseline stays diagnostic and separate from curriculum planning.",
-                provenance_refs=("baseline:baseline-001",),
-                state_refs=("baseline-001",),
-                payload={"surface": "baseline"},
+                title="Recommended target selected",
+                summary="The repeated ambiguity produced candidate targets and a recommendation before baseline started.",
+                provenance_refs=("target:recommendation-001",),
+                state_refs=("target-clarified-001",),
+                payload={"surface": "candidate targets"},
             ),
             RuntimeEvent(
                 event_id="evt-0003",
+                occurred_at=timestamp,
+                event_type="target.converged",
+                severity="info",
+                actor="system",
+                title="Target converged",
+                summary="The recommendation has become the resolved target so the curriculum can proceed later.",
+                provenance_refs=("target:target-clarified-001",),
+                state_refs=("target-clarified-001",),
+                payload={"surface": "target convergence"},
+            ),
+            RuntimeEvent(
+                event_id="evt-0004",
+                occurred_at=timestamp,
+                event_type="baseline.vector.built",
+                severity="info",
+                actor="system",
+                title="Baseline vector built",
+                summary="The baseline stays diagnostic and separate from a single-score summary.",
+                provenance_refs=("baseline:baseline-clarified-001",),
+                state_refs=("baseline-clarified-001",),
+                payload={"surface": "baseline vector"},
+            ),
+            RuntimeEvent(
+                event_id="evt-0005",
                 occurred_at=timestamp,
                 event_type="curriculum.shell.initialized",
                 severity="info",
                 actor="system",
                 title="Curriculum shell initialized",
-                summary="The curriculum is visible as a lifecycle shell with no planning logic inside the UI.",
+                summary="The curriculum remains a downstream shell and does not own clarification or baseline logic.",
                 provenance_refs=("curriculum:curriculum-001",),
                 state_refs=("curriculum-001",),
                 payload={"surface": "curriculum state"},
             ),
-            RuntimeEvent(
-                event_id="evt-0004",
-                occurred_at=timestamp,
-                event_type="memory.snapshot.loaded",
-                severity="info",
-                actor="system",
-                title="Memory snapshot loaded",
-                summary="Short-term and long-term memory remain separated and visible.",
-                provenance_refs=("memory:memory-001",),
-                state_refs=("memory-001",),
-                payload={"surface": "memory state"},
-            ),
-            RuntimeEvent(
-                event_id="evt-0005",
-                occurred_at=timestamp,
-                event_type="provenance.linked",
-                severity="info",
-                actor="system",
-                title="Provenance state linked",
-                summary="Source and contribution lineage are visible without making source decisions here.",
-                provenance_refs=("source:src-001", "contribution:contrib-001"),
-                state_refs=("provenance-001",),
-                payload={"surface": "source / provenance state"},
-            ),
         )
     )
 
+    candidate_target = target_flow.recommended_target.label if target_flow.recommended_target else target_flow.resolved_target
     return LearningRuntimeState(
+        target_flow=target_flow,
         current_target=CurrentTargetState(
-            target_id="target-001",
-            label="Build the learning-agent backend shell and UI shell",
+            target_id=target_flow.request.target_id,
+            label=candidate_target,
             status="stable",
-            confidence=0.68,
-            source="user-defined issue scope",
+            confidence=target_flow.recommended_target.confidence if target_flow.recommended_target else 0.72,
+            source="candidate fallback recommendation",
             updated_at=timestamp,
-            provenance_refs=("issue:backend-ui-shell", "prd:learning-agent"),
+            provenance_refs=("issue:02-target-clarification", f"target:{target_flow.request.target_id}"),
         ),
         baseline=BaselineState(
-            baseline_id="baseline-001",
+            baseline_id=target_flow.baseline_vector.baseline_id,
             status="diagnostic",
-            placement_stage="foundation",
+            placement_stage=target_flow.baseline_vector.curriculum_placement.start_stage,
             rubric_summary=(
                 "baseline stays diagnostic rather than collapsing into a single score",
-                "curriculum placement is visible but not computed here",
+                "curriculum placement is derived from the vector and kept separate",
             ),
-            diagnostic_notes=(
-                "prerequisite mastery placeholder",
-                "misconception risk placeholder",
-                "application readiness placeholder",
-                "fluency placeholder",
-                "self-regulation placeholder",
-            ),
+            diagnostic_notes=_format_baseline_diagnostics(target_flow.baseline_vector),
             updated_at=timestamp,
         ),
         curriculum=CurriculumState(
@@ -267,7 +267,7 @@ def build_mock_runtime_state(
             attached_count=2,
             detached_count=1,
             recompute_pending_count=0,
-            latest_operation="shell-linked provenance view",
+            latest_operation="shell-linked clarification and baseline snapshot",
             updated_at=timestamp,
         ),
         event_log=events,
@@ -276,7 +276,8 @@ def build_mock_runtime_state(
 
 
 def render_dashboard_html(state: LearningRuntimeState) -> str:
-    target_chip = f"{escape(state.current_target.status)} target"
+    target_chip = f"{escape('converged' if state.target_flow.target_converged else 'clarifying')} target"
+    clarification_chip = f"{state.target_flow.clarification_result.rounds_used}/{len(state.target_flow.request.clarification_rounds)} rounds"
     curriculum_chip = f"{escape(state.curriculum.lifecycle_state)} curriculum"
     memory_chip = escape(state.memory.validation_state)
     provenance_chip = f"{state.provenance.attached_count} attached / {state.provenance.detached_count} detached"
@@ -461,6 +462,11 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
         border: 1px solid rgba(140, 168, 200, 0.12);
       }}
 
+      .kv.recommended {{
+        border-color: rgba(96, 214, 201, 0.35);
+        background: rgba(96, 214, 201, 0.08);
+      }}
+
       .kv span {{
         color: var(--muted);
       }}
@@ -592,11 +598,12 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
           <h1>Learning Agent Shell</h1>
           <p class="lede">
             This screen is the product-grade shell for the learning agent. It shows the current target,
-            baseline, curriculum, memory, provenance, and runtime events without introducing target
-            clarification, baseline computation, or curriculum logic in this issue.
+            clarification conversation, baseline vector, curriculum, memory, provenance, and runtime events
+            without introducing target clarification, baseline computation, or curriculum logic in the shell.
           </p>
           <div class="chips" aria-label="runtime summary chips">
             <span class="chip"><strong>Target</strong> {escape(target_chip)}</span>
+            <span class="chip"><strong>Clarification</strong> {escape(clarification_chip)}</span>
             <span class="chip"><strong>Curriculum</strong> {escape(curriculum_chip)}</span>
             <span class="chip"><strong>Memory</strong> {escape(memory_chip)}</span>
             <span class="chip"><strong>Provenance</strong> {escape(provenance_chip)}</span>
@@ -622,20 +629,54 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
             <div class="kv"><span>Target ID</span><code>{escape(state.current_target.target_id)}</code></div>
             <div class="kv"><span>Label</span><code>{escape(state.current_target.label)}</code></div>
             <div class="kv"><span>Status</span><code>{escape(state.current_target.status)}</code></div>
+            <div class="kv"><span>Converged</span><code>{escape(str(state.target_flow.target_converged).lower())}</code></div>
             <div class="kv"><span>Confidence</span><code>{state.current_target.confidence:.2f}</code></div>
             <div class="kv"><span>Source</span><code>{escape(state.current_target.source)}</code></div>
             <div class="kv"><span>Provenance</span><code>{escape(", ".join(state.current_target.provenance_refs))}</code></div>
           </div>
         </section>
 
+        <section class="card" data-section="target-clarification">
+          <h2>Clarification conversation</h2>
+          <div class="stack">
+            <div class="note">
+              <strong>Clarification status</strong>
+              <div>{escape(state.target_flow.target_convergence_state)}</div>
+              <div>{escape(state.target_flow.convergence_reason)}</div>
+            </div>
+            {''.join(_render_clarification_turn(turn) for turn in state.target_flow.request.clarification_rounds)}
+            <div class="note">
+              <strong>Candidate targets</strong>
+              <div class="stack">
+                {''.join(_render_candidate_target(candidate, recommended=(candidate == state.target_flow.recommended_target)) for candidate in state.target_flow.candidate_targets)}
+              </div>
+            </div>
+            <div class="note">
+              <strong>Recommended target</strong>
+              <div>{escape(state.target_flow.recommended_target.label if state.target_flow.recommended_target else state.target_flow.resolved_target)}</div>
+            </div>
+            <div class="note">
+              <strong>Recommendation reason</strong>
+              <div>{escape(state.target_flow.clarification_result.recommendation_reason or state.target_flow.convergence_reason)}</div>
+            </div>
+            <div class="note">
+              <strong>Target converged</strong>
+              <div>{escape(str(state.target_flow.target_converged).lower())}</div>
+              <div>{escape(state.target_flow.resolved_target)}</div>
+            </div>
+          </div>
+        </section>
+
         <section class="card" data-section="baseline">
-          <h2>Baseline</h2>
+          <h2>Baseline result</h2>
           <div class="kv-list">
             <div class="kv"><span>Baseline ID</span><code>{escape(state.baseline.baseline_id)}</code></div>
             <div class="kv"><span>Status</span><code>{escape(state.baseline.status)}</code></div>
             <div class="kv"><span>Placement</span><code>{escape(state.baseline.placement_stage)}</code></div>
             <div class="kv"><span>Rubric</span><code>{escape(" | ".join(state.baseline.rubric_summary))}</code></div>
             <div class="kv"><span>Diagnostics</span><code>{escape(" | ".join(state.baseline.diagnostic_notes))}</code></div>
+            <div class="kv"><span>Vector</span><code>{escape(_format_baseline_vector(state.target_flow.baseline_vector))}</code></div>
+            <div class="kv"><span>Placement rationale</span><code>{escape(state.target_flow.baseline_vector.curriculum_placement.rationale)}</code></div>
             <div class="kv"><span>Updated</span><code>{escape(_format_timestamp(state.baseline.updated_at))}</code></div>
           </div>
         </section>
@@ -702,10 +743,9 @@ def render_dashboard_html(state: LearningRuntimeState) -> str:
           <section>
             <h2>Issue scope guardrails</h2>
             <ul>
-              <li>No target clarification logic.</li>
-              <li>No baseline computation logic.</li>
+              <li>No target clarification or baseline computation logic in the shell.</li>
               <li>No curriculum business logic.</li>
-              <li>Mock and real providers must share this schema.</li>
+              <li>Mock and real providers must share the same snapshot schema.</li>
             </ul>
           </section>
         </div>
@@ -760,6 +800,68 @@ def _render_event_item(event: RuntimeEvent) -> str:
         <div class="timeline-meta">provenance: {escape(provenance)} • state refs: {escape(state_refs)} • payload: {escape(payload_text)}</div>
       </article>
     """
+
+
+def _render_clarification_turn(turn) -> str:
+    state_label = "clear" if turn.is_clear else "ambiguous"
+    return f"""
+      <div class="note">
+        <strong>Round {turn.round_number}</strong>
+        <div><span class="chip"><strong>{escape(state_label)}</strong></span></div>
+        <div><strong>Question</strong> {escape(turn.question)}</div>
+        <div><strong>Answer</strong> {escape(turn.answer)}</div>
+      </div>
+    """
+
+
+def _render_candidate_target(candidate, *, recommended: bool) -> str:
+    class_name = "kv recommended" if recommended else "kv"
+    return (
+        f'<div class="{class_name}">'
+        f'<span>{escape(candidate.label)}</span>'
+        f'<code>{candidate.confidence:.2f}</code>'
+        f"</div>"
+    )
+
+
+def _format_baseline_diagnostics(vector) -> tuple[str, ...]:
+    lines = []
+    for prerequisite in vector.prerequisites:
+        lines.append(
+            f"{prerequisite.prerequisite_id}: {prerequisite.score} ({'; '.join(prerequisite.evidence) or 'no evidence'})"
+        )
+    lines.append(
+        f"misconception_profile: {vector.misconception_profile.score} ({'; '.join(vector.misconception_profile.evidence) or 'no evidence'})"
+    )
+    lines.append(
+        f"application_readiness: {vector.application_readiness.score} ({'; '.join(vector.application_readiness.evidence) or 'no evidence'})"
+    )
+    lines.append(f"fluency: {vector.fluency.score} ({'; '.join(vector.fluency.evidence) or 'no evidence'})")
+    lines.append(
+        f"self_regulation: {vector.self_regulation.score} ({'; '.join(vector.self_regulation.evidence) or 'no evidence'})"
+    )
+    if vector.representation_tool_familiarity is not None:
+        lines.append(
+            "representation_tool_familiarity: "
+            f"{vector.representation_tool_familiarity.score} "
+            f"({'; '.join(vector.representation_tool_familiarity.evidence) or 'no evidence'})"
+        )
+    return tuple(lines)
+
+
+def _format_baseline_vector(vector) -> str:
+    scores = vector.dimension_scores()
+    prerequisite_scores = scores["prerequisites"]
+    ordered_dimensions = [
+        f"prerequisites={prerequisite_scores}",
+        f"misconception_profile={scores['misconception_profile']}",
+        f"application_readiness={scores['application_readiness']}",
+        f"fluency={scores['fluency']}",
+        f"self_regulation={scores['self_regulation']}",
+    ]
+    if "representation_tool_familiarity" in scores:
+        ordered_dimensions.append(f"representation_tool_familiarity={scores['representation_tool_familiarity']}")
+    return " | ".join(str(item) for item in ordered_dimensions)
 
 
 def _format_timestamp(value: datetime) -> str:

@@ -18,8 +18,8 @@ class RuntimeShellTest(unittest.TestCase):
             now=datetime(2026, 7, 16, 9, 30, tzinfo=timezone.utc),
         )
 
-        self.assertEqual(state.current_target.target_id, "target-001")
-        self.assertEqual(state.baseline.baseline_id, "baseline-001")
+        self.assertEqual(state.current_target.target_id, "target-clarified-001")
+        self.assertEqual(state.baseline.baseline_id, "baseline-clarified-001")
         self.assertEqual(state.curriculum.lifecycle_state, "draft")
         self.assertEqual(state.memory.validation_state, "unvalidated")
         self.assertEqual(state.provenance.attached_count, 2)
@@ -28,11 +28,13 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertEqual(state.adapter_boundary.write_methods, ("append_event(event)",))
 
     def test_dashboard_rendering_exposes_all_visible_state_sections(self) -> None:
-        html = render_dashboard_html(build_mock_runtime_state())
+        state = build_mock_runtime_state()
+        html = render_dashboard_html(state)
 
         for section in (
             'data-section="adapter-boundary"',
             'data-section="current-target"',
+            'data-section="target-clarification"',
             'data-section="baseline"',
             'data-section="curriculum-state"',
             'data-section="memory-state"',
@@ -42,7 +44,12 @@ class RuntimeShellTest(unittest.TestCase):
             self.assertIn(section, html)
 
         self.assertIn("Current target", html)
-        self.assertIn("Baseline", html)
+        self.assertIn("Clarification conversation", html)
+        self.assertIn("Candidate targets", html)
+        self.assertIn("Recommended target", html)
+        self.assertIn("Recommendation reason", html)
+        self.assertIn("Target converged", html)
+        self.assertIn("Baseline result", html)
         self.assertIn("Curriculum state", html)
         self.assertIn("Memory state", html)
         self.assertIn("Source / provenance state", html)
@@ -50,6 +57,8 @@ class RuntimeShellTest(unittest.TestCase):
         self.assertIn('data-event-id="evt-0001"', html)
         self.assertIn('data-event-id="evt-0005"', html)
         self.assertIn("Backend boundary", html)
+        self.assertTrue(state.target_flow.target_converged)
+        self.assertEqual(len(state.target_flow.candidate_targets), 3)
 
     def test_in_memory_adapter_appends_events_without_creating_new_schema(self) -> None:
         adapter = InMemoryLearningAgentAdapter(build_mock_runtime_state())
