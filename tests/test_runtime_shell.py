@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import unittest
+from datetime import datetime, timezone
+
+from learning_agent.runtime_shell import (
+    InMemoryLearningAgentAdapter,
+    LearningAgentAdapter,
+    RuntimeEvent,
+    build_mock_runtime_state,
+    render_dashboard_html,
+)
+
+
+class RuntimeShellTest(unittest.TestCase):
+    def test_mock_runtime_state_exposes_the_required_shell_panels(self) -> None:
+        state = build_mock_runtime_state(
+            now=datetime(2026, 7, 16, 9, 30, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(state.current_target.target_id, "target-001")
+        self.assertEqual(state.baseline.baseline_id, "baseline-001")
+        self.assertEqual(state.curriculum.lifecycle_state, "draft")
+        self.assertEqual(state.memory.validation_state, "unvalidated")
+        self.assertEqual(state.provenance.attached_count, 2)
+        self.assertEqual(len(state.event_log.entries), 5)
+        self.assertEqual(state.adapter_boundary.read_methods, ("load_runtime_state()",))
+        self.assertEqual(state.adapter_boundary.write_methods, ("append_event(event)",))
+
+    def test_dashboard_rendering_exposes_all_visible_state_sections(self) -> None:
+        html = render_dashboard_html(build_mock_runtime_state())
+
+        for section in (
+            'data-section="adapter-boundary"',
+            'data-section="current-target"',
+            'data-section="baseline"',
+            'data-section="curriculum-state"',
+            'data-section="memory-state"',
+            'data-section="provenance-state"',
+            'data-section="event-timeline"',
+        ):
+            self.assertIn(section, html)
+
+        self.assertIn("Current target", html)
+        self.assertIn("Baseline", html)
+        self.assertIn("Curriculum state", html)
+        self.assertIn("Memory state", html)
+        self.assertIn("Source / provenance state", html)
+        self.assertIn("Event timeline", html)
+        self.assertIn('data-event-id="evt-0001"', html)
+        self.assertIn('data-event-id="evt-0005"', html)
+        self.assertIn("Backend boundary", html)
+
+    def test_in_memory_adapter_appends_events_without_creating_new_schema(self) -> None:
+        adapter = InMemoryLearningAgentAdapter(build_mock_runtime_state())
+
+        before = adapter.load_runtime_state().event_log.entries
+        adapter.append_event(
+            RuntimeEvent(
+                event_id="evt-0006",
+                occurred_at=datetime(2026, 7, 16, 10, 0, tzinfo=timezone.utc),
+                event_type="adapter.appended",
+                severity="info",
+                actor="system",
+                title="Adapter append recorded",
+                summary="The adapter boundary can receive an appended runtime event.",
+                provenance_refs=("runtime-shell",),
+                state_refs=("runtime",),
+                payload={"surface": "event log"},
+            )
+        )
+
+        after = adapter.load_runtime_state().event_log.entries
+        self.assertEqual(len(after), len(before) + 1)
+        self.assertEqual(after[-1].event_type, "adapter.appended")
+        self.assertIsInstance(adapter, LearningAgentAdapter)
+
+
+if __name__ == "__main__":
+    unittest.main()

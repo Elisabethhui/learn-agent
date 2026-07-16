@@ -77,6 +77,23 @@ from .retention_matrix import (
     RetentionRule,
     TombstoneScope,
 )
+from .runtime_shell import (
+    AdapterBoundary,
+    BaselineState,
+    CurrentTargetState,
+    CurriculumState,
+    InMemoryLearningAgentAdapter,
+    LearningAgentAdapter,
+    LearningRuntimeState,
+    MemoryState,
+    ProvenanceState,
+    RuntimeEvent,
+    RuntimeEventLog,
+    build_dashboard_app,
+    build_mock_runtime_state,
+    render_dashboard_html,
+    serve_dashboard,
+)
 
 __all__ = [
     "AdjustmentRule",
@@ -154,4 +171,19 @@ __all__ = [
     "TraceReplaySnapshot",
     "ReleaseGatePolicy",
     "TombstoneScope",
+    "AdapterBoundary",
+    "BaselineState",
+    "CurrentTargetState",
+    "CurriculumState",
+    "InMemoryLearningAgentAdapter",
+    "LearningAgentAdapter",
+    "LearningRuntimeState",
+    "MemoryState",
+    "ProvenanceState",
+    "RuntimeEvent",
+    "RuntimeEventLog",
+    "build_dashboard_app",
+    "build_mock_runtime_state",
+    "render_dashboard_html",
+    "serve_dashboard",
 ]
