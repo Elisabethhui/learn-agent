@@ -1,0 +1,424 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from typing import Literal, Mapping, Sequence
+from uuid import uuid4
+
+from .runtime_shell import RuntimeEvent
+from .workspace_shell import WorkspaceConversationTurn, WorkspaceShellSnapshot
+
+
+MessageRole = Literal["user", "assistant", "system"]
+ConversationPhase = Literal[
+    "target_clarification",
+    "baseline",
+    "learning",
+    "checkpoint",
+    "review",
+    "target_revision",
+    "general_support",
+]
+RunStatus = Literal["completed", "degraded", "queued_followup"]
+
+
+@dataclass(frozen=True)
+class MessageCommand:
+    conversation_id: str | None
+    client_message_id: str
+    text: str
+    lang: str
+    view: str
+
+
+@dataclass(frozen=True)
+class ConversationMessage:
+    message_id: str
+    conversation_id: str
+    role: MessageRole
+    text: str
+    created_at: datetime
+    client_message_id: str | None = None
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class DetectedIntent:
+    intent: ConversationPhase
+    confidence: float
+    reason: str
+
+
+@dataclass(frozen=True)
+class ProviderStatus:
+    mode: str
+    summary: str
+    degraded: bool = False
+
+
+@dataclass(frozen=True)
+class ModelProviderRequest:
+    messages: tuple[ConversationMessage, ...]
+    intent: DetectedIntent
+    lang: str
+    view: str
+
+
+@dataclass(frozen=True)
+class ModelProviderResponse:
+    text: str
+    provider_status: ProviderStatus
+    usage: Mapping[str, int] = field(default_factory=dict)
+
+
+class ModelProvider(ABC):
+    @abstractmethod
+    def generate(self, request: ModelProviderRequest) -> ModelProviderResponse:
+        raise NotImplementedError
+
+
+class NoKeyModelProvider(ModelProvider):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def generate(self, request: ModelProviderRequest) -> ModelProviderResponse:
+        self.calls += 1
+        user_text = request.messages[-1].text if request.messages else ""
+        if request.lang == "zh":
+            reply = f"我已收到：{user_text}。先把目标说成一个可执行结果，再确认下一步学习路径。"
+        else:
+            reply = f"I received: {user_text}. First, turn the goal into an executable outcome, then confirm the next learning step."
+        return ModelProviderResponse(
+            text=reply,
+            provider_status=ProviderStatus(
+                mode="no-key",
+                summary="No API key configured; deterministic fake provider handled the turn.",
+            ),
+            usage={"prompt_tokens": 0, "completion_tokens": 0},
+        )
+
+
+@dataclass(frozen=True)
+class PromptRunResult:
+    assistant_text: str
+    provider_status: ProviderStatus
+    usage: Mapping[str, int]
+
+
+class PromptRunner:
+    def __init__(self, provider: ModelProvider):
+        self._provider = provider
+        self.runs = 0
+
+    def run(self, request: ModelProviderRequest) -> PromptRunResult:
+        self.runs += 1
+        response = self._provider.generate(request)
+        return PromptRunResult(
+            assistant_text=response.text,
+            provider_status=response.provider_status,
+            usage=response.usage,
+        )
+
+
+@dataclass(frozen=True)
+class WorkspaceProjection:
+    snapshot: WorkspaceShellSnapshot
+    projection_updated: bool
+    signal: str
+
+
+@dataclass(frozen=True)
+class AgentTurnResult:
+    conversation_id: str
+    user_message: ConversationMessage
+    assistant_message: ConversationMessage
+    detected_intent: DetectedIntent
+    run_status: RunStatus
+    workspace_projection: WorkspaceProjection
+    appended_event_ids: tuple[str, ...]
+    provider_status: ProviderStatus
+
+
+class RuntimeTurnStore(ABC):
+    @abstractmethod
+    def messages_for(self, conversation_id: str) -> tuple[ConversationMessage, ...]:
+        raise NotImplementedError
+
+    @abstractmethod
+    def append_message(self, message: ConversationMessage) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def append_event(self, conversation_id: str, event: RuntimeEvent) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def events_for(self, conversation_id: str) -> tuple[RuntimeEvent, ...]:
+        raise NotImplementedError
+
+
+class InMemoryRuntimeTurnStore(RuntimeTurnStore):
+    def __init__(self) -> None:
+        self._messages: dict[str, tuple[ConversationMessage, ...]] = {}
+        self._events: dict[str, tuple[RuntimeEvent, ...]] = {}
+
+    def messages_for(self, conversation_id: str) -> tuple[ConversationMessage, ...]:
+        return self._messages.get(conversation_id, ())
+
+    def append_message(self, message: ConversationMessage) -> None:
+        self._messages[message.conversation_id] = self.messages_for(message.conversation_id) + (message,)
+
+    def append_event(self, conversation_id: str, event: RuntimeEvent) -> None:
+        self._events[conversation_id] = self.events_for(conversation_id) + (event,)
+
+    def events_for(self, conversation_id: str) -> tuple[RuntimeEvent, ...]:
+        return self._events.get(conversation_id, ())
+
+
+class WorkspaceProjector:
+    def project(
+        self,
+        *,
+        conversation_id: str,
+        messages: Sequence[ConversationMessage],
+        lang: str,
+        view: str,
+        provider_status: ProviderStatus,
+    ) -> WorkspaceProjection:
+        shell_snapshot = WorkspaceShellSnapshot(
+            default_view=_normalize_view(view),
+            default_lang=_normalize_lang(lang),
+            home=replace(
+                WorkspaceShellSnapshot().home,
+                conversation=tuple(_to_workspace_turn(message) for message in messages),
+            ),
+        )
+        return WorkspaceProjection(
+            snapshot=shell_snapshot,
+            projection_updated=True,
+            signal=f"workspace.projection.updated:{conversation_id}:{provider_status.mode}",
+        )
+
+
+class AgentRuntimeController:
+    def __init__(
+        self,
+        *,
+        store: RuntimeTurnStore,
+        prompt_runner: PromptRunner,
+        projector: WorkspaceProjector | None = None,
+        now_provider=None,
+    ):
+        self._store = store
+        self._prompt_runner = prompt_runner
+        self._projector = projector or WorkspaceProjector()
+        self._now_provider = now_provider or (lambda: datetime.now(timezone.utc))
+
+    def handle_message(self, command: MessageCommand) -> AgentTurnResult:
+        normalized_text = command.text.strip()
+        if not normalized_text:
+            raise ValueError("message text must contain non-whitespace content")
+        if not command.client_message_id.strip():
+            raise ValueError("client_message_id is required")
+
+        conversation_id = command.conversation_id or "local-conversation"
+        event_ids: list[str] = []
+        user_message = self._message(
+            conversation_id=conversation_id,
+            role="user",
+            text=normalized_text,
+            client_message_id=command.client_message_id,
+            metadata={"lang": command.lang, "view": command.view},
+        )
+        self._store.append_message(user_message)
+        event_ids.append(
+            self._append_event(
+                conversation_id,
+                "message.received",
+                "Message received",
+                "A user message was accepted through the runtime controller.",
+                {"message_id": user_message.message_id, "client_message_id": command.client_message_id},
+            )
+        )
+
+        messages_before_reply = self._store.messages_for(conversation_id)
+        detected_intent = _detect_intent(normalized_text)
+        event_ids.append(
+            self._append_event(
+                conversation_id,
+                "controller.intent_detected",
+                "Intent detected",
+                "The controller classified the natural-language message server-side.",
+                {
+                    "message_id": user_message.message_id,
+                    "detected_intent": detected_intent.intent,
+                    "confidence": detected_intent.confidence,
+                },
+            )
+        )
+        event_ids.append(
+            self._append_event(
+                conversation_id,
+                "prompt.run.started",
+                "Prompt run started",
+                "The prompt runner seam started a short assistant turn.",
+                {"message_id": user_message.message_id, "intent": detected_intent.intent},
+            )
+        )
+
+        prompt_result = self._prompt_runner.run(
+            ModelProviderRequest(
+                messages=messages_before_reply,
+                intent=detected_intent,
+                lang=_normalize_lang(command.lang),
+                view=_normalize_view(command.view),
+            )
+        )
+        event_ids.append(
+            self._append_event(
+                conversation_id,
+                "model.call.completed",
+                "Model call completed",
+                "The model provider seam completed the generation path.",
+                {"provider_mode": prompt_result.provider_status.mode, "usage": dict(prompt_result.usage)},
+            )
+        )
+
+        assistant_message = self._message(
+            conversation_id=conversation_id,
+            role="assistant",
+            text=prompt_result.assistant_text,
+            client_message_id=None,
+            metadata={"detected_intent": detected_intent.intent, "provider_mode": prompt_result.provider_status.mode},
+        )
+        self._store.append_message(assistant_message)
+        event_ids.append(
+            self._append_event(
+                conversation_id,
+                "agent.reply.generated",
+                "Assistant reply generated",
+                "The controller appended one assistant message for the user-facing transcript.",
+                {"message_id": assistant_message.message_id, "in_reply_to": user_message.message_id},
+            )
+        )
+
+        projection = self._projector.project(
+            conversation_id=conversation_id,
+            messages=self._store.messages_for(conversation_id),
+            lang=command.lang,
+            view=command.view,
+            provider_status=prompt_result.provider_status,
+        )
+        event_ids.append(
+            self._append_event(
+                conversation_id,
+                "workspace.projection.updated",
+                "Workspace projection updated",
+                "The workspace projection was refreshed without rendering HTML.",
+                {"signal": projection.signal},
+            )
+        )
+
+        return AgentTurnResult(
+            conversation_id=conversation_id,
+            user_message=user_message,
+            assistant_message=assistant_message,
+            detected_intent=detected_intent,
+            run_status="degraded" if prompt_result.provider_status.degraded else "completed",
+            workspace_projection=projection,
+            appended_event_ids=tuple(event_ids),
+            provider_status=prompt_result.provider_status,
+        )
+
+    def _message(
+        self,
+        *,
+        conversation_id: str,
+        role: MessageRole,
+        text: str,
+        client_message_id: str | None,
+        metadata: Mapping[str, object],
+    ) -> ConversationMessage:
+        return ConversationMessage(
+            message_id=f"msg-{uuid4().hex}",
+            conversation_id=conversation_id,
+            role=role,
+            text=text,
+            created_at=self._now_provider(),
+            client_message_id=client_message_id,
+            metadata=metadata,
+        )
+
+    def _append_event(
+        self,
+        conversation_id: str,
+        event_type: str,
+        title: str,
+        summary: str,
+        payload: Mapping[str, object],
+    ) -> str:
+        event_id = f"evt-{uuid4().hex}"
+        self._store.append_event(
+            conversation_id,
+            RuntimeEvent(
+                event_id=event_id,
+                occurred_at=self._now_provider(),
+                event_type=event_type,
+                severity="info",
+                actor="runtime-controller",
+                title=title,
+                summary=summary,
+                state_refs=(f"conversation:{conversation_id}",),
+                payload=payload,
+            ),
+        )
+        return event_id
+
+
+def _detect_intent(text: str) -> DetectedIntent:
+    normalized = text.lower()
+    if _contains_any(normalized, ("target", "goal", "learn", "学习", "目标")):
+        return DetectedIntent(
+            intent="target_clarification",
+            confidence=0.74,
+            reason="message asks about a learning goal or target",
+        )
+    if _contains_any(normalized, ("baseline", "level", "基础", "水平")):
+        return DetectedIntent(intent="baseline", confidence=0.68, reason="message asks about current level")
+    if _contains_any(normalized, ("checkpoint", "quiz", "test", "检查", "测验")):
+        return DetectedIntent(intent="checkpoint", confidence=0.66, reason="message asks for assessment")
+    if _contains_any(normalized, ("review", "复习")):
+        return DetectedIntent(intent="review", confidence=0.66, reason="message asks for review")
+    return DetectedIntent(intent="general_support", confidence=0.55, reason="default conversation support intent")
+
+
+def _to_workspace_turn(message: ConversationMessage) -> WorkspaceConversationTurn:
+    if message.role == "user":
+        zh_speaker = "你"
+        en_speaker = "You"
+    elif message.role == "assistant":
+        zh_speaker = "学习助手"
+        en_speaker = "Learning agent"
+    else:
+        zh_speaker = "系统"
+        en_speaker = "System"
+    return WorkspaceConversationTurn(
+        role=message.role,
+        zh_speaker=zh_speaker,
+        en_speaker=en_speaker,
+        zh_text=message.text,
+        en_text=message.text,
+    )
+
+
+def _normalize_lang(lang: str) -> str:
+    return lang if lang in {"zh", "en"} else "zh"
+
+
+def _normalize_view(view: str) -> str:
+    return view if view in {"home", "materials", "path", "history", "settings"} else "home"
+
+
+def _contains_any(text: str, needles: tuple[str, ...]) -> bool:
+    return any(needle in text for needle in needles)
