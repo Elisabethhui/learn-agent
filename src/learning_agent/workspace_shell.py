@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import dataclass, field
 from html import escape
 from typing import Callable, Iterable
@@ -8,6 +9,8 @@ from urllib.parse import parse_qs, urlencode
 from wsgiref.simple_server import make_server
 
 from .provenance import SUPPORTED_SOURCE_TYPES
+from .retention_matrix import RetentionMatrix
+from .runtime_policy import LEARNING_RUNTIME_POLICY
 from .runtime_shell import build_mock_runtime_state
 
 
@@ -157,6 +160,76 @@ class MaterialsLibrarySnapshot:
     provenance_summary: MaterialsProvenanceSnapshot
 
 
+@dataclass(frozen=True)
+class WorkspaceHistoryRevisionCard:
+    revision_id: str
+    mode: str
+    state: str
+    from_label: str
+    to_label: str
+    rationale: str
+    created_at: str
+
+
+@dataclass(frozen=True)
+class WorkspaceHistoryVersionCard:
+    version_id: str
+    status: str
+    revision_mode: str | None
+    parent_version_id: str | None
+    target_label: str
+    note: str
+
+
+@dataclass(frozen=True)
+class WorkspaceHistoryEventCard:
+    event_type: str
+    severity: str
+    title: str
+    summary: str
+    occurred_at: str
+
+
+@dataclass(frozen=True)
+class WorkspaceHistorySnapshot:
+    revision_mode: str
+    revision_chain_note: str
+    revision_records: tuple[WorkspaceHistoryRevisionCard, ...]
+    curriculum_id: str
+    lifecycle_state: str
+    version_history_note: str
+    version_history: tuple[WorkspaceHistoryVersionCard, ...]
+    runtime_event_total: int
+    runtime_event_severities: tuple[tuple[str, int], ...]
+    runtime_event_types: tuple[tuple[str, int], ...]
+    latest_runtime_event: WorkspaceHistoryEventCard
+    release_gate_passed: bool
+    hardening_status: str
+    failure_reason: str
+    overall_score: str
+    dimension_scores: tuple[tuple[str, str], ...]
+    trace_replay_count: int
+    provenance_record_count: int
+    replay_order: tuple[str, ...]
+    trace_version_history_count: int
+    trace_latest_version_id: str | None
+
+
+@dataclass(frozen=True)
+class WorkspaceSettingsSnapshot:
+    active_lang: str
+    language_note: str
+    import_export_note: str
+    memory_note: str
+    lifecycle_note: str
+    policy_note: str
+    retention_rows: tuple[tuple[str, str, str, str, str], ...]
+    memory_policy_rows: tuple[tuple[str, str], ...]
+    token_budget_rows: tuple[tuple[str, str], ...]
+    review_cadence_rows: tuple[tuple[str, str], ...]
+    checkpoint_rows: tuple[tuple[str, str], ...]
+
+
 def _build_default_home_snapshot() -> WorkspaceHomeSnapshot:
     runtime_state = _build_workspace_runtime_state()
     return WorkspaceHomeSnapshot(
@@ -250,7 +323,7 @@ def _build_default_path_snapshot() -> WorkspacePathSnapshot:
             remediation_before_rollback=stage.checkpoint_plan.remediation_before_rollback,
             rollback_order=stage.checkpoint_execution.rollback_order,
             remediation_steps=stage.checkpoint_plan.remediation_steps,
-            continue_link="/?view=home",
+            continue_link=f"/?view=home&stage={stage.stage_name}",
             stage_note=(
                 "This node is read-only and only points back to the conversation surface."
             ),
@@ -372,6 +445,130 @@ def _build_default_materials_snapshot() -> MaterialsLibrarySnapshot:
     )
 
 
+def _build_default_history_snapshot() -> WorkspaceHistorySnapshot:
+    runtime_state = _build_workspace_runtime_state()
+    audit_report = runtime_state.evaluation.audit_report
+    revision_records = tuple(
+        WorkspaceHistoryRevisionCard(
+            revision_id=record.revision_id,
+            mode=record.mode,
+            state=record.state,
+            from_label=record.from_label,
+            to_label=record.to_label,
+            rationale=record.rationale,
+            created_at=record.created_at.strftime("%Y-%m-%d %H:%M UTC"),
+        )
+        for record in runtime_state.target_revision.revision_history
+    )
+    version_history = tuple(
+        WorkspaceHistoryVersionCard(
+            version_id=version.version_id,
+            status=version.status,
+            revision_mode=version.revision_mode,
+            parent_version_id=version.parent_version_id,
+            target_label=version.target_label,
+            note=version.note,
+        )
+        for version in runtime_state.curriculum.version_chain
+    )
+    runtime_event_counts = Counter(event.event_type.split(".")[0] for event in runtime_state.event_log.entries)
+    runtime_severity_counts = Counter(event.severity for event in runtime_state.event_log.entries)
+    latest_event = runtime_state.event_log.latest()
+    latest_runtime_event = WorkspaceHistoryEventCard(
+        event_type=latest_event.event_type if latest_event else "none",
+        severity=latest_event.severity if latest_event else "none",
+        title=latest_event.title if latest_event else "No events recorded",
+        summary=latest_event.summary if latest_event else "The runtime event log is empty.",
+        occurred_at=latest_event.occurred_at.strftime("%Y-%m-%d %H:%M UTC") if latest_event else "—",
+    )
+    overall_score = sum(audit_report.dimension_scores.values()) / len(audit_report.dimension_scores)
+    dimension_scores = tuple(
+        sorted((name, f"{score:.2f}") for name, score in audit_report.dimension_scores.items())
+    )
+    return WorkspaceHistorySnapshot(
+        revision_mode=runtime_state.target_revision.revision_mode,
+        revision_chain_note=runtime_state.target_revision.revision_chain_note,
+        revision_records=revision_records,
+        curriculum_id=runtime_state.curriculum.curriculum_id,
+        lifecycle_state=runtime_state.curriculum.lifecycle_state,
+        version_history_note="Curriculum lifecycle state stays separate from version history.",
+        version_history=version_history,
+        runtime_event_total=len(runtime_state.event_log.entries),
+        runtime_event_severities=tuple(sorted(runtime_severity_counts.items())),
+        runtime_event_types=tuple(sorted(runtime_event_counts.items())),
+        latest_runtime_event=latest_runtime_event,
+        release_gate_passed=audit_report.release_gate_passed,
+        hardening_status=audit_report.hardening_status,
+        failure_reason=audit_report.failure_reason,
+        overall_score=f"{overall_score:.2f}",
+        dimension_scores=dimension_scores,
+        trace_replay_count=audit_report.trace_replay.runtime_event_count,
+        provenance_record_count=audit_report.trace_replay.provenance_record_count,
+        replay_order=audit_report.trace_replay.replay_order,
+        trace_version_history_count=audit_report.trace_replay.version_history_count,
+        trace_latest_version_id=audit_report.trace_replay.latest_version_id,
+    )
+
+
+def _build_default_settings_snapshot() -> WorkspaceSettingsSnapshot:
+    runtime_policy = LEARNING_RUNTIME_POLICY
+    retention_matrix = RetentionMatrix.default()
+    return WorkspaceSettingsSnapshot(
+        active_lang="zh",
+        language_note="Chinese / English interface switching stays inside the auxiliary view boundary.",
+        import_export_note="Import / export management remains an entry point rather than a full workflow.",
+        memory_note="Learning-memory management shows the current state and retention posture without mutating entries.",
+        lifecycle_note="Data lifecycle is summarized by surface, retention action, and history preservation rule.",
+        policy_note="Runtime policy keeps frozen defaults visible, including thresholds and token budgets.",
+        retention_rows=tuple(
+            (
+                rule.data_class.value.replace("_", " "),
+                rule.surface.value,
+                rule.default_action.value,
+                rule.tombstone_scope.value,
+                "preserve" if rule.preserve_history else "discard",
+            )
+            for rule in retention_matrix.rules
+        ),
+        memory_policy_rows=(
+            (
+                "short-term TTL",
+                f"{runtime_policy.memory.short_term_ttl_hours}h",
+            ),
+            (
+                "clarification candidate TTL",
+                f"{runtime_policy.memory.clarification_candidate_ttl_hours}h",
+            ),
+            (
+                "draft soft-decay",
+                f"{runtime_policy.memory.draft_soft_decay_days}d",
+            ),
+            (
+                "long-term soft-decay",
+                f"{runtime_policy.memory.long_term_soft_decay_days}d",
+            ),
+            (
+                "promotion validation",
+                f"{runtime_policy.memory.validation_count_for_promotion} validations",
+            ),
+        ),
+        token_budget_rows=tuple(
+            (step, f"{max_tokens} tokens")
+            for step, max_tokens in runtime_policy.token_budget_summary().items()
+        ),
+        review_cadence_rows=tuple(
+            (stage, f"{runtime_policy.review_cadence_days_for_stage(stage)} day(s)")
+            for stage in ("Foundation", "Core", "Application", "Reinforcement", "Review")
+        ),
+        checkpoint_rows=(
+            ("coverage", f"{runtime_policy.checkpoint.coverage_threshold:.2f}"),
+            ("understanding", f"{runtime_policy.checkpoint.understanding_threshold:.2f}"),
+            ("application", f"{runtime_policy.checkpoint.application_threshold:.2f}"),
+            ("rollback order", runtime_policy.checkpoint.rollback_order),
+        ),
+    )
+
+
 def _build_workspace_runtime_state():
     return build_mock_runtime_state()
 
@@ -386,6 +583,8 @@ class WorkspaceShellSnapshot:
     home: WorkspaceHomeSnapshot = field(default_factory=_build_default_home_snapshot)
     path: WorkspacePathSnapshot = field(default_factory=_build_default_path_snapshot)
     materials: MaterialsLibrarySnapshot = field(default_factory=_build_default_materials_snapshot)
+    history: WorkspaceHistorySnapshot = field(default_factory=_build_default_history_snapshot)
+    settings: WorkspaceSettingsSnapshot = field(default_factory=_build_default_settings_snapshot)
 
 
 _VIEW_COPY = {
@@ -418,16 +617,16 @@ _VIEW_COPY = {
         en_title="History",
         zh_kicker="辅助视图 / Auxiliary view",
         en_kicker="Auxiliary view / 辅助视图",
-        zh_description="这里只保留历史壳层，不展开版本差异、事件时间线或审计面板。",
-        en_description="Only the history shell is present here; version diffs, event timelines, and audit panels are deferred.",
+        zh_description="历史页显示目标修订、课程版本、runtime 事件摘要和评估 / 发布门禁摘要，详细审计与完整 replay 默认折叠。",
+        en_description="The history page shows target revisions, curriculum versions, runtime event summaries, and evaluation / release-gate summaries, while detailed audit and full replay stay collapsed by default.",
     ),
     "settings": WorkspaceViewCopy(
         zh_title="设置",
         en_title="Settings",
         zh_kicker="辅助视图 / Auxiliary view",
         en_kicker="Auxiliary view / 辅助视图",
-        zh_description="这里只保留设置壳层，不展开语言、导入导出或保留策略细节。",
-        en_description="Only the settings shell is present here; language, import/export, and retention details are deferred.",
+        zh_description="设置页显示中文 / English 切换、导入导出入口、学习记忆管理入口、数据生命周期 / 保留摘要和 runtime 策略 / token budget 摘要。",
+        en_description="The settings page shows Chinese / English switching, import/export entry points, learning-memory management, data lifecycle / retention summaries, and runtime policy / token budget summaries.",
     ),
 }
 
@@ -850,6 +1049,408 @@ def _render_materials_view(materials: MaterialsLibrarySnapshot, lang: str) -> st
     """
 
 
+def _render_history_revision_card(card: WorkspaceHistoryRevisionCard, lang: str) -> str:
+    from_label = "From" if lang == "en" else "从"
+    to_label = "To" if lang == "en" else "到"
+    mode_label = "Mode" if lang == "en" else "模式"
+    state_label = "State" if lang == "en" else "状态"
+    return f"""
+      <article class="history-card">
+        <div class="history-card-head">
+          <strong>{escape(card.revision_id)}</strong>
+          <div class="card-badges">
+            <span class="card-badge">{escape(card.mode)}</span>
+            <span class="card-badge">{escape(card.state)}</span>
+          </div>
+        </div>
+        <div class="history-card-grid">
+          <div class="history-card-field">
+            <span>{escape(mode_label)}</span>
+            <strong>{escape(card.mode)}</strong>
+          </div>
+          <div class="history-card-field">
+            <span>{escape(state_label)}</span>
+            <strong>{escape(card.state)}</strong>
+          </div>
+          <div class="history-card-field history-card-field-wide">
+            <span>{escape(from_label)}</span>
+            <strong>{escape(card.from_label)}</strong>
+          </div>
+          <div class="history-card-field history-card-field-wide">
+            <span>{escape(to_label)}</span>
+            <strong>{escape(card.to_label)}</strong>
+          </div>
+        </div>
+        <p class="section-note">{escape(card.rationale)}</p>
+        <p class="history-card-foot">{escape(card.created_at)}</p>
+      </article>
+    """
+
+
+def _render_history_version_card(card: WorkspaceHistoryVersionCard, lang: str) -> str:
+    parent_label = "Parent" if lang == "en" else "父版本"
+    mode_label = "Revision mode" if lang == "en" else "修订模式"
+    return f"""
+      <article class="history-card">
+        <div class="history-card-head">
+          <strong>{escape(card.version_id)}</strong>
+          <span class="card-badge">{escape(card.status)}</span>
+        </div>
+        <div class="history-card-grid">
+          <div class="history-card-field">
+            <span>{escape(mode_label)}</span>
+            <strong>{escape(card.revision_mode or "—")}</strong>
+          </div>
+          <div class="history-card-field">
+            <span>{escape(parent_label)}</span>
+            <strong>{escape(card.parent_version_id or "—")}</strong>
+          </div>
+          <div class="history-card-field history-card-field-wide">
+            <span>{escape("Target" if lang == "en" else "目标")}</span>
+            <strong>{escape(card.target_label)}</strong>
+          </div>
+        </div>
+        <p class="section-note">{escape(card.note)}</p>
+      </article>
+    """
+
+
+def _render_history_event_summary(history: WorkspaceHistorySnapshot, lang: str) -> str:
+    severity_chips = "".join(
+        f'<span class="metric-pill">{escape(f"{severity}: {count}")}</span>'
+        for severity, count in history.runtime_event_severities
+    )
+    type_chips = "".join(
+        f'<span class="metric-pill">{escape(f"{event_type}: {count}")}</span>'
+        for event_type, count in history.runtime_event_types
+    )
+    latest = history.latest_runtime_event
+    return f"""
+      <section class="summary-strip">
+        <article class="summary-card">
+          <span>{escape("Runtime event total" if lang == "en" else "Runtime 事件总数")}</span>
+          <strong>{escape(str(history.runtime_event_total))}</strong>
+          <p>{escape("Append-only summary, not a full event log." if lang == "en" else "只展示追加式摘要，不展开完整事件日志。")}</p>
+        </article>
+        <article class="summary-card">
+          <span>{escape("Latest event" if lang == "en" else "最新事件")}</span>
+          <strong>{escape(latest.title)}</strong>
+          <p>{escape(latest.summary)}</p>
+          <p>{escape(f"{latest.event_type} · {latest.severity} · {latest.occurred_at}")}</p>
+        </article>
+        <article class="summary-card">
+          <span>{escape("Event mix" if lang == "en" else "事件构成")}</span>
+          <div class="chip-row">{severity_chips}</div>
+          <div class="chip-row">{type_chips}</div>
+        </article>
+      </section>
+    """
+
+
+def _render_history_details(history: WorkspaceHistorySnapshot, lang: str) -> str:
+    audit_header = "Detailed audit" if lang == "en" else "详细审计"
+    trace_header = "Full trace replay" if lang == "en" else "完整 trace replay"
+    trace_summary = "".join(
+        f"<li>{escape(item)}</li>"
+        for item in (
+            f"runtime_event_count={history.trace_replay_count}",
+            f"provenance_record_count={history.provenance_record_count}",
+            f"version_history_count={history.trace_version_history_count}",
+            f"latest_version_id={history.trace_latest_version_id or '—'}",
+        )
+    )
+    replay_order = "".join(f"<li>{escape(step)}</li>" for step in history.replay_order)
+    dimension_scores = "".join(
+        f'<span class="metric-pill">{escape(f"{name}: {score}")}</span>'
+        for name, score in history.dimension_scores
+    )
+    return f"""
+      <details class="audit-details">
+        <summary>{escape(audit_header)}</summary>
+        <div class="details-body">
+          <div class="details-grid">
+            <article class="details-card">
+              <span>{escape("Hardening status" if lang == "en" else "加固状态")}</span>
+              <strong>{escape(history.hardening_status)}</strong>
+              <p>{escape(history.failure_reason)}</p>
+            </article>
+            <article class="details-card">
+              <span>{escape("Release gate" if lang == "en" else "发布门禁")}</span>
+              <strong>{escape("passed" if history.release_gate_passed else "blocked")}</strong>
+              <p>{escape(f"Overall score {history.overall_score}")}</p>
+            </article>
+            <article class="details-card">
+              <span>{escape("Dimension scores" if lang == "en" else "维度分数")}</span>
+              <div class="chip-row">{dimension_scores}</div>
+            </article>
+          </div>
+        </div>
+      </details>
+      <details class="audit-details">
+        <summary>{escape(trace_header)}</summary>
+        <div class="details-body">
+          <div class="details-grid">
+            <article class="details-card">
+              <span>{escape("Replay summary" if lang == "en" else "Replay 摘要")}</span>
+              <ul class="details-list">{trace_summary}</ul>
+            </article>
+            <article class="details-card">
+              <span>{escape("Replay order" if lang == "en" else "Replay 顺序")}</span>
+              <ul class="details-list">{replay_order}</ul>
+            </article>
+          </div>
+        </div>
+      </details>
+    """
+
+
+def _render_history_view(history: WorkspaceHistorySnapshot, lang: str) -> str:
+    revision_cards = "".join(_render_history_revision_card(card, lang) for card in history.revision_records)
+    version_cards = "".join(_render_history_version_card(card, lang) for card in history.version_history)
+    event_summary = _render_history_event_summary(history, lang)
+    details = _render_history_details(history, lang)
+    return f"""
+      <div class="history-layout">
+        <section class="history-hero">
+          <div>
+            <p class="kicker">{escape("Auxiliary history view" if lang == "en" else "辅助历史视图")}</p>
+            <h3>{escape("History and release trace" if lang == "en" else "历史与发布追踪")}</h3>
+            <p class="hero-copy">{escape(history.revision_chain_note)}</p>
+          </div>
+          <div class="hero-stats">
+            <article class="hero-stat">
+              <span>{escape("Target revisions" if lang == "en" else "目标修订")}</span>
+              <strong>{escape(history.revision_mode)}</strong>
+              <p>{escape(f"{len(history.revision_records)} record(s) preserved")}</p>
+            </article>
+            <article class="hero-stat">
+              <span>{escape("Curriculum versions" if lang == "en" else "课程版本")}</span>
+              <strong>{escape(history.lifecycle_state)}</strong>
+              <p>{escape(history.version_history_note)}</p>
+            </article>
+            <article class="hero-stat">
+              <span>{escape("Evaluation / release gate" if lang == "en" else "评估 / 发布门禁")}</span>
+              <strong>{escape(history.hardening_status)}</strong>
+              <p>{escape(f"Release gate {'passed' if history.release_gate_passed else 'blocked'} · score {history.overall_score}")}</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="history-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Target revision records" if lang == "en" else "目标修订记录")}</p>
+            <span class="section-chip">{escape("Read-only snapshot")}</span>
+          </div>
+          <div class="history-grid">
+            {revision_cards}
+          </div>
+        </section>
+
+        <section class="history-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Curriculum version history" if lang == "en" else "课程版本历史")}</p>
+            <span class="section-chip">{escape("Lifecycle stays separate")}</span>
+          </div>
+          <div class="history-grid">
+            {version_cards}
+          </div>
+        </section>
+
+        <section class="history-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Runtime event summary" if lang == "en" else "Runtime 事件摘要")}</p>
+            <span class="section-chip">{escape("Summary only")}</span>
+          </div>
+          {event_summary}
+        </section>
+
+        <section class="history-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Evaluation / release gate summary" if lang == "en" else "评估 / 发布门禁摘要")}</p>
+            <span class="section-chip">{escape("Audit detail is collapsed by default" if lang == "en" else "审计细节默认折叠")}</span>
+          </div>
+          {details}
+        </section>
+      </div>
+    """
+
+
+def _render_settings_retention_row(row: tuple[str, str, str, str, str], lang: str) -> str:
+    data_class, surface, default_action, tombstone_scope, history_rule = row
+    return f"""
+      <article class="settings-row">
+        <div class="settings-row-head">
+          <strong>{escape(data_class)}</strong>
+          <span class="card-badge">{escape(surface)}</span>
+        </div>
+        <div class="settings-row-grid">
+          <div class="settings-row-field">
+            <span>{escape("Default" if lang == "en" else "默认动作")}</span>
+            <strong>{escape(default_action)}</strong>
+          </div>
+          <div class="settings-row-field">
+            <span>{escape("Tombstone" if lang == "en" else "墓碑范围")}</span>
+            <strong>{escape(tombstone_scope)}</strong>
+          </div>
+          <div class="settings-row-field">
+            <span>{escape("History" if lang == "en" else "历史规则")}</span>
+            <strong>{escape(history_rule)}</strong>
+          </div>
+        </div>
+      </article>
+    """
+
+
+def _render_settings_view(settings: WorkspaceSettingsSnapshot, lang: str) -> str:
+    runtime_policy = LEARNING_RUNTIME_POLICY
+    retention_rows = "".join(_render_settings_retention_row(row, lang) for row in settings.retention_rows)
+    memory_rows = "".join(
+        f"""
+          <div class="settings-mini-row">
+            <span>{escape(name)}</span>
+            <strong>{escape(value)}</strong>
+          </div>
+        """
+        for name, value in settings.memory_policy_rows
+    )
+    token_rows = "".join(
+        f"""
+          <div class="settings-mini-row">
+            <span>{escape(name)}</span>
+            <strong>{escape(value)}</strong>
+          </div>
+        """
+        for name, value in settings.token_budget_rows
+    )
+    review_rows = "".join(
+        f"""
+          <div class="settings-mini-row">
+            <span>{escape(stage)}</span>
+            <strong>{escape(value)}</strong>
+          </div>
+        """
+        for stage, value in settings.review_cadence_rows
+    )
+    checkpoint_rows = "".join(
+        f"""
+          <div class="settings-mini-row">
+            <span>{escape(name)}</span>
+            <strong>{escape(value)}</strong>
+          </div>
+        """
+        for name, value in settings.checkpoint_rows
+    )
+    return f"""
+      <div class="settings-layout">
+        <section class="history-hero settings-hero">
+          <div>
+            <p class="kicker">{escape("Auxiliary settings view" if lang == "en" else "辅助设置视图")}</p>
+            <h3>{escape("Language, memory, retention, and policy" if lang == "en" else "语言、记忆、保留与策略")}</h3>
+            <p class="hero-copy">{escape(settings.language_note)}</p>
+          </div>
+          <div class="hero-stats">
+            <article class="hero-stat">
+              <span>{escape("Interface switch" if lang == "en" else "界面切换")}</span>
+              {_render_language_toggle(lang, "settings")}
+            </article>
+            <article class="hero-stat">
+              <span>{escape("Import / export" if lang == "en" else "导入 / 导出")}</span>
+              <p>{escape(settings.import_export_note)}</p>
+            </article>
+            <article class="hero-stat">
+              <span>{escape("Memory governance" if lang == "en" else "记忆治理")}</span>
+              <p>{escape(settings.memory_note)}</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Import / export management" if lang == "en" else "导入 / 导出管理")}</p>
+            <span class="section-chip">{escape("Entry points only")}</span>
+          </div>
+          <div class="settings-entry-grid">
+            <article class="settings-entry-card">
+              <span>{escape("Import")}</span>
+              <strong>{escape("Source intake and attachment entry")}</strong>
+              <p>{escape(settings.import_export_note)}</p>
+            </article>
+            <article class="settings-entry-card">
+              <span>{escape("Export")}</span>
+              <strong>{escape("Memory and content export entry")}</strong>
+              <p>{escape(settings.import_export_note)}</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Learning-memory management" if lang == "en" else "学习记忆管理")}</p>
+            <span class="section-chip">{escape("Read-only snapshot")}</span>
+          </div>
+          <div class="settings-entry-grid">
+            <article class="settings-entry-card">
+              <span>{escape("Memory posture" if lang == "en" else "记忆姿态")}</span>
+              <strong>{escape(f"Validation-gated long-term memory · short-term TTL {runtime_policy.memory.short_term_ttl_hours}h")}</strong>
+              <p>{escape(settings.memory_note)}</p>
+            </article>
+            <article class="settings-entry-card">
+              <span>{escape("Validation state" if lang == "en" else "验证状态")}</span>
+              <strong>{escape("Promotion requires repeated validation")}</strong>
+              <p>{escape(f"Promotion floor: {runtime_policy.memory.validation_count_for_promotion} validations")}</p>
+            </article>
+          </div>
+          <div class="settings-mini-grid">
+            {memory_rows}
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Data lifecycle / retention" if lang == "en" else "数据生命周期 / 保留")}</p>
+            <span class="section-chip">{escape("Summary matrix")}</span>
+          </div>
+          <div class="settings-retention-grid">
+            {retention_rows}
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Runtime policy / token budget" if lang == "en" else "Runtime 策略 / token budget")}</p>
+            <span class="section-chip">{escape(settings.policy_note)}</span>
+          </div>
+          <div class="settings-policy-grid">
+            <article class="settings-policy-card">
+              <span>{escape("Review cadence" if lang == "en" else "复习频率")}</span>
+              <div class="settings-mini-grid">
+                {review_rows}
+              </div>
+            </article>
+            <article class="settings-policy-card">
+              <span>{escape("Checkpoint thresholds" if lang == "en" else "检查点阈值")}</span>
+              <div class="settings-mini-grid">
+                {checkpoint_rows}
+              </div>
+            </article>
+            <article class="settings-policy-card">
+              <span>{escape("Token budgets" if lang == "en" else "Token 预算")}</span>
+              <div class="settings-mini-grid">
+                {token_rows}
+              </div>
+            </article>
+            <article class="settings-policy-card">
+              <span>{escape("Memory policy" if lang == "en" else "记忆策略")}</span>
+              <div class="settings-mini-grid">
+                {memory_rows}
+              </div>
+            </article>
+          </div>
+        </section>
+      </div>
+    """
+
+
 def _render_top_actions(lang: str) -> str:
     import_label, _ = _label_pair(lang, "导入", "Import")
     export_primary, _ = _label_pair(lang, "导出", "Export")
@@ -911,6 +1512,12 @@ def _render_view_panel(view: str, lang: str, snapshot: WorkspaceShellSnapshot) -
     elif view == "path":
         note = "只读学习路径 / Read-only learning path" if lang == "zh" else "Read-only learning path / 只读学习路径"
         cards = _render_learning_path_view(snapshot.path, lang)
+    elif view == "history":
+        note = "只读历史视图 / Read-only history view" if lang == "zh" else "Read-only history view / 只读历史视图"
+        cards = _render_history_view(snapshot.history, lang)
+    elif view == "settings":
+        note = "只读设置视图 / Read-only settings view" if lang == "zh" else "Read-only settings view / 只读设置视图"
+        cards = _render_settings_view(snapshot.settings, lang)
     else:
         note = "页面壳层 / Page shell" if lang == "zh" else "Page shell / 页面壳层"
         scope_text = _label_pair(lang, "这一页仅保留视图壳层，详细内容留给后续 issue。", "This page only keeps the view shell; details are deferred to later issues.")[0]
@@ -1627,6 +2234,162 @@ def render_workspace_shell_html(
         white-space: nowrap;
       }}
 
+      .history-layout,
+      .settings-layout {{
+        display: grid;
+        gap: 18px;
+      }}
+
+      .history-hero,
+      .settings-hero {{
+        display: grid;
+        gap: 16px;
+        padding: 22px;
+        border-radius: 24px;
+        border: 1px solid rgba(15, 118, 110, 0.16);
+        background:
+          linear-gradient(180deg, rgba(15, 118, 110, 0.08), rgba(255, 255, 255, 0.74)),
+          radial-gradient(circle at top right, rgba(180, 83, 9, 0.08), transparent 28%);
+      }}
+
+      .summary-strip,
+      .history-grid,
+      .settings-entry-grid,
+      .settings-mini-grid,
+      .settings-retention-grid,
+      .settings-policy-grid,
+      .details-grid {{
+        display: grid;
+        gap: 12px;
+      }}
+
+      .summary-strip {{
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }}
+
+      .history-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }}
+
+      .settings-entry-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }}
+
+      .settings-mini-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }}
+
+      .settings-retention-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }}
+
+      .settings-policy-grid {{
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }}
+
+      .summary-card,
+      .history-card,
+      .settings-entry-card,
+      .settings-policy-card,
+      .settings-row,
+      .details-card {{
+        display: grid;
+        gap: 10px;
+        padding: 18px;
+        border-radius: 22px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.74);
+      }}
+
+      .history-card-head,
+      .settings-row-head {{
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: start;
+      }}
+
+      .history-card-grid,
+      .settings-row-grid {{
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }}
+
+      .history-card-field,
+      .settings-row-field,
+      .settings-mini-row {{
+        display: grid;
+        gap: 6px;
+        padding: 12px;
+        border-radius: 16px;
+        background: rgba(31, 41, 55, 0.04);
+      }}
+
+      .history-card-field-wide,
+      .settings-card-wide {{
+        grid-column: 1 / -1;
+      }}
+
+      .history-card-field span,
+      .settings-row-field span,
+      .settings-mini-row span,
+      .summary-card span,
+      .settings-entry-card span,
+      .settings-policy-card span,
+      .details-card span {{
+        color: var(--muted);
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+      }}
+
+      .history-card-field strong,
+      .settings-row-field strong,
+      .settings-mini-row strong,
+      .summary-card strong,
+      .settings-entry-card strong,
+      .settings-policy-card strong,
+      .details-card strong {{
+        line-height: 1.45;
+        word-break: break-word;
+      }}
+
+      .history-card-foot {{
+        margin: 0;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.4;
+      }}
+
+      .audit-details {{
+        border-radius: 22px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.72);
+        padding: 16px 18px;
+      }}
+
+      .audit-details summary {{
+        cursor: pointer;
+        font-weight: 650;
+        list-style: none;
+      }}
+
+      .audit-details summary::-webkit-details-marker {{
+        display: none;
+      }}
+
+      .details-body {{
+        margin-top: 14px;
+      }}
+
+      .details-list {{
+        margin: 0;
+        padding-left: 18px;
+        color: var(--muted);
+        line-height: 1.6;
+      }}
+
       .section-head {{
         display: flex;
         justify-content: space-between;
@@ -1968,6 +2731,12 @@ def render_workspace_shell_html(
         .hero-stats,
         .materials-grid,
         .contribution-grid,
+        .summary-strip,
+        .history-grid,
+        .settings-entry-grid,
+        .settings-mini-grid,
+        .settings-retention-grid,
+        .settings-policy-grid,
         .material-fields,
         .path-summary,
         .path-board,
@@ -2015,6 +2784,11 @@ def render_workspace_shell_html(
         .contribution-head,
         .section-head {{
           align-items: start;
+        }}
+
+        .history-card-grid,
+        .settings-row-grid {{
+          grid-template-columns: 1fr;
         }}
       }}
     </style>
