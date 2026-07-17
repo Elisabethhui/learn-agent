@@ -10,7 +10,7 @@ SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from learning_agent.workspace_shell import build_workspace_shell_app, render_workspace_shell_html
+from learning_agent.workspace_shell import WorkspaceShellSnapshot, build_workspace_shell_app, render_workspace_shell_html
 
 
 def invoke_wsgi_app(app, path: str = "/", query_string: str = "") -> tuple[str, list[tuple[str, str]], str]:
@@ -54,6 +54,7 @@ class WorkspaceShellTest(unittest.TestCase):
         self.assertIn("导出", html)
         self.assertIn("只读壳层", html)
         self.assertIn("当前页面", html)
+        self.assertIn("position: fixed", html)
         self.assertNotIn("deep provenance", html)
         self.assertNotIn("audit report", html)
         self.assertNotIn("login", html.lower())
@@ -90,6 +91,23 @@ class WorkspaceShellTest(unittest.TestCase):
         status, _, body = invoke_wsgi_app(app, path="/missing")
         self.assertEqual(status, "404 Not Found")
         self.assertEqual(body, "Not Found")
+
+    def test_wsgi_app_reads_a_shell_snapshot_without_business_mutation(self) -> None:
+        calls: list[str] = []
+
+        def load_snapshot() -> WorkspaceShellSnapshot:
+            calls.append("load")
+            return WorkspaceShellSnapshot(default_view="settings", default_lang="en")
+
+        app = build_workspace_shell_app(load_snapshot)
+
+        status, _, html = invoke_wsgi_app(app)
+
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(calls, ["load"])
+        self.assertIn('data-view="settings"', html)
+        self.assertIn('data-lang="en"', html)
+        self.assertIn("Read-only shell", html)
 
 
 if __name__ == "__main__":

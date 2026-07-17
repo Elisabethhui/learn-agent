@@ -104,6 +104,7 @@ from .runtime_shell import (
     serve_dashboard,
 )
 from .workspace_shell import (
+    WorkspaceShellSnapshot,
     build_workspace_shell_app,
     render_workspace_shell_html,
     serve_workspace_shell,
@@ -233,4 +234,5 @@ __all__ = [
     "render_workspace_shell_html",
     "serve_dashboard",
     "serve_workspace_shell",
+    "WorkspaceShellSnapshot",
 ]

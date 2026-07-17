@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from html import escape
-from typing import Iterable
+from typing import Callable, Iterable
 from urllib.parse import parse_qs, urlencode
 from wsgiref.simple_server import make_server
 
@@ -14,7 +14,6 @@ _LANG_ORDER = ("zh", "en")
 
 @dataclass(frozen=True)
 class WorkspaceViewCopy:
-    key: str
     zh_title: str
     en_title: str
     zh_kicker: str
@@ -23,9 +22,17 @@ class WorkspaceViewCopy:
     en_description: str
 
 
+@dataclass(frozen=True)
+class WorkspaceShellSnapshot:
+    default_view: str = "home"
+    default_lang: str = "zh"
+    available_views: tuple[str, ...] = _VIEW_ORDER
+    available_languages: tuple[str, ...] = _LANG_ORDER
+    read_only: bool = True
+
+
 _VIEW_COPY = {
     "home": WorkspaceViewCopy(
-        key="home",
         zh_title="学习工作台",
         en_title="Learning Workspace",
         zh_kicker="默认首页 / Default home",
@@ -34,7 +41,6 @@ _VIEW_COPY = {
         en_description="Only the shell and navigation live here; the detailed home content arrives in a later issue.",
     ),
     "materials": WorkspaceViewCopy(
-        key="materials",
         zh_title="资料库",
         en_title="Materials Library",
         zh_kicker="独立视图 / Independent view",
@@ -43,7 +49,6 @@ _VIEW_COPY = {
         en_description="Only the library shell is present here; material lists and provenance details are deferred.",
     ),
     "path": WorkspaceViewCopy(
-        key="path",
         zh_title="学习路径",
         en_title="Learning Path",
         zh_kicker="独立视图 / Independent view",
@@ -52,7 +57,6 @@ _VIEW_COPY = {
         en_description="Only the path shell is present here; stage nodes and checkpoint details come later.",
     ),
     "history": WorkspaceViewCopy(
-        key="history",
         zh_title="历史",
         en_title="History",
         zh_kicker="辅助视图 / Auxiliary view",
@@ -61,7 +65,6 @@ _VIEW_COPY = {
         en_description="Only the history shell is present here; version diffs, event timelines, and audit panels are deferred.",
     ),
     "settings": WorkspaceViewCopy(
-        key="settings",
         zh_title="设置",
         en_title="Settings",
         zh_kicker="辅助视图 / Auxiliary view",
@@ -131,14 +134,14 @@ def _render_top_actions(lang: str) -> str:
     """
 
 
-def _render_view_panel(view: str, lang: str) -> str:
+def _render_view_panel(view: str, lang: str, snapshot: WorkspaceShellSnapshot) -> str:
     copy = _VIEW_COPY[view]
     title, title_secondary = _label_pair(lang, copy.zh_title, copy.en_title)
     kicker, _ = _label_pair(lang, copy.zh_kicker, copy.en_kicker)
     description, description_secondary = _label_pair(lang, copy.zh_description, copy.en_description)
 
     if view == "home":
-        note = "只读壳层 / Read-only shell" if lang == "zh" else "Read-only shell / 只读壳层"
+        note = "只读壳层 / Read-only shell" if snapshot.read_only and lang == "zh" else "Read-only shell / 只读壳层"
         nav_text = _label_pair(lang, "侧栏是唯一的页面切换入口。", "The sidebar is the only page switcher in this slice.")[0]
         content_text = _label_pair(lang, "右侧内容区已经预留给后续更细的页面工作。", "The right pane is reserved for narrower follow-up slices.")[0]
         scope_text = _label_pair(lang, "这里只放壳层，不放课程、溯源或记忆逻辑。", "This slice keeps only the shell, not curriculum, provenance, or memory logic.")[0]
@@ -201,14 +204,24 @@ def _render_view_panel(view: str, lang: str) -> str:
     """
 
 
-def render_workspace_shell_html(*, view: str = "home", lang: str = "zh") -> str:
-    active_view = _pick_view(view)
-    active_lang = _pick_lang(lang)
+def render_workspace_shell_html(
+    *,
+    view: str | None = None,
+    lang: str | None = None,
+    snapshot: WorkspaceShellSnapshot | None = None,
+) -> str:
+    shell_snapshot = snapshot or WorkspaceShellSnapshot()
+    active_view = _pick_view(view or shell_snapshot.default_view)
+    if active_view not in shell_snapshot.available_views:
+        active_view = shell_snapshot.default_view
+    active_lang = _pick_lang(lang or shell_snapshot.default_lang)
+    if active_lang not in shell_snapshot.available_languages:
+        active_lang = shell_snapshot.default_lang
     shell_title, shell_title_secondary = _label_pair(active_lang, "学习工作台", "Learning Workspace")
     shell_kicker, shell_kicker_secondary = _label_pair(active_lang, "只读应用壳", "Read-only app shell")
     page_marker, page_marker_secondary = _label_pair(active_lang, "当前页面", "Current view")
 
-    nav = "".join(_render_nav_item(item_view, active_lang, active_view) for item_view in _VIEW_ORDER)
+    nav = "".join(_render_nav_item(item_view, active_lang, active_view) for item_view in shell_snapshot.available_views)
 
     return f"""<!doctype html>
 <html lang="{escape('zh-CN' if active_lang == 'zh' else 'en')}">
@@ -264,10 +277,14 @@ def render_workspace_shell_html(*, view: str = "home", lang: str = "zh") -> str:
       }}
 
       .sidebar {{
-        position: sticky;
+        position: fixed;
         top: 0;
+        left: 0;
+        width: 300px;
         align-self: start;
         min-height: 100vh;
+        height: 100vh;
+        overflow-y: auto;
         padding: 28px 20px 20px;
         background:
           linear-gradient(180deg, rgba(19, 32, 44, 0.98), rgba(16, 26, 36, 0.98)),
@@ -388,6 +405,7 @@ def render_workspace_shell_html(*, view: str = "home", lang: str = "zh") -> str:
         grid-template-rows: auto 1fr;
         padding: 24px;
         gap: 20px;
+        grid-column: 2;
       }}
 
       .topbar {{
@@ -559,9 +577,15 @@ def render_workspace_shell_html(*, view: str = "home", lang: str = "zh") -> str:
 
         .sidebar {{
           position: relative;
+          width: auto;
+          height: auto;
           min-height: auto;
           border-right: 0;
           border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }}
+
+        .content {{
+          grid-column: 1;
         }}
 
         .status-grid {{
@@ -624,7 +648,7 @@ def render_workspace_shell_html(*, view: str = "home", lang: str = "zh") -> str:
         </header>
 
         <main class="panel">
-          {_render_view_panel(active_view, active_lang)}
+          {_render_view_panel(active_view, active_lang, shell_snapshot)}
         </main>
       </div>
     </div>
@@ -633,7 +657,7 @@ def render_workspace_shell_html(*, view: str = "home", lang: str = "zh") -> str:
 """
 
 
-def build_workspace_shell_app():
+def build_workspace_shell_app(snapshot_provider: Callable[[], WorkspaceShellSnapshot] | None = None):
     def application(environ, start_response):
         path = environ.get("PATH_INFO", "/")
         if path not in ("", "/"):
@@ -641,9 +665,11 @@ def build_workspace_shell_app():
             return [b"Not Found"]
 
         query = parse_qs(environ.get("QUERY_STRING", ""))
+        snapshot = snapshot_provider() if snapshot_provider is not None else WorkspaceShellSnapshot()
         html = render_workspace_shell_html(
             view=query.get("view", ["home"])[0],
             lang=query.get("lang", ["zh"])[0],
+            snapshot=snapshot,
         )
         body = html.encode("utf-8")
         start_response(
