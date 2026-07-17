@@ -64,7 +64,8 @@ class RuntimeControllerTest(unittest.TestCase):
             [event.event_type for event in store.events_for("conv-001")],
             [
                 "message.received",
-                "controller.intent_detected",
+                "controller.phase_routed",
+                "target_clarification.outcome",
                 "prompt.run.started",
                 "model.call.completed",
                 "agent.reply.generated",
@@ -75,6 +76,7 @@ class RuntimeControllerTest(unittest.TestCase):
             store.events_for("conv-001")[1].payload["detected_intent"],
             "target_clarification",
         )
+        self.assertEqual(store.events_for("conv-001")[2].payload["status"], "clarifying")
         self.assertEqual(store.events_for("conv-001")[0].conversation_id, "conv-001")
         self.assertEqual(
             store.events_for("conv-001")[-1].message_refs,
@@ -259,7 +261,7 @@ class RuntimeControllerTest(unittest.TestCase):
             [message.role for message in store.messages_for("conv-dup")],
             ["user", "assistant"],
         )
-        self.assertEqual(len(store.events_for("conv-dup")), 6)
+        self.assertEqual(len(store.events_for("conv-dup")), 7)
 
     def test_retry_after_missing_completed_turn_record_reuses_persisted_messages_and_events(self) -> None:
         provider = NoKeyModelProvider()
@@ -288,7 +290,82 @@ class RuntimeControllerTest(unittest.TestCase):
             [message.role for message in store.messages_for("conv-retry")],
             ["user", "assistant"],
         )
-        self.assertEqual(len(store.events_for("conv-retry")), 6)
+        self.assertEqual(len(store.events_for("conv-retry")), 7)
+
+    def test_target_clarification_phase_treats_followup_as_answer_and_converges(self) -> None:
+        provider = NoKeyModelProvider()
+        store = InMemoryRuntimeTurnStore()
+        controller = AgentRuntimeController(
+            store=store,
+            prompt_runner=PromptRunner(provider),
+        )
+
+        controller.handle_message(
+            MessageCommand(
+                conversation_id="conv-clarify",
+                client_message_id="client-clarify-1",
+                text="I want to learn AI",
+                lang="en",
+                view="home",
+            )
+        )
+        result = controller.handle_message(
+            MessageCommand(
+                conversation_id="conv-clarify",
+                client_message_id="client-clarify-2",
+                text="I want to build a small RAG agent for my notes",
+                lang="en",
+                view="home",
+            )
+        )
+
+        self.assertEqual(result.detected_intent.intent, "target_clarification")
+        self.assertEqual(store.runtime_state_for("conv-clarify").phase, "baseline")
+        self.assertEqual(result.assistant_message.metadata["clarification_status"], "stable")
+        self.assertEqual(result.assistant_message.metadata["stable_target"], "I want to build a small RAG agent for my notes")
+        self.assertEqual(provider.requests[-1].metadata["prompt_job_type"], "target_clarification_reply")
+        outcome = [event for event in store.events_for("conv-clarify") if event.event_type == "target_clarification.outcome"][-1]
+        self.assertEqual(outcome.payload["status"], "stable")
+        self.assertEqual(outcome.payload["phase_after"], "baseline")
+
+    def test_target_clarification_candidate_fallback_uses_policy_round_cap(self) -> None:
+        provider = NoKeyModelProvider()
+        store = InMemoryRuntimeTurnStore()
+        controller = AgentRuntimeController(
+            store=store,
+            prompt_runner=PromptRunner(provider),
+        )
+
+        controller.handle_message(
+            MessageCommand(
+                conversation_id="conv-fallback",
+                client_message_id="client-fallback-0",
+                text="I want to learn AI",
+                lang="en",
+                view="home",
+            )
+        )
+        for index in range(1, 6):
+            result = controller.handle_message(
+                MessageCommand(
+                    conversation_id="conv-fallback",
+                    client_message_id=f"client-fallback-{index}",
+                    text="still broad",
+                    lang="en",
+                    view="home",
+                )
+            )
+
+        state = store.runtime_state_for("conv-fallback")
+        self.assertEqual(state.phase, "target_clarification")
+        self.assertEqual(result.assistant_message.metadata["clarification_status"], "candidate_fallback")
+        self.assertEqual(result.assistant_message.metadata["clarification_rounds_used"], 5)
+        self.assertEqual(len(result.assistant_message.metadata["candidate_targets"]), 3)
+        self.assertIsNotNone(result.assistant_message.metadata["recommended_target"])
+        self.assertEqual(provider.requests[-1].metadata["prompt_job_type"], "candidate_target_explanation")
+        outcome = [event for event in store.events_for("conv-fallback") if event.event_type == "target_clarification.outcome"][-1]
+        self.assertEqual(outcome.payload["max_rounds"], 5)
+        self.assertEqual(outcome.payload["status"], "candidate_fallback")
 
     def test_conversation_session_message_and_event_identities_are_separate(self) -> None:
         store = InMemoryRuntimeTurnStore()

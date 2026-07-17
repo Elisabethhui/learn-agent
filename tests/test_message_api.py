@@ -83,7 +83,7 @@ class MessageApiTest(unittest.TestCase):
         self.assertEqual(payload["user_message"]["role"], "user")
         self.assertEqual(payload["user_message"]["client_message_id"], "client-http")
         self.assertEqual(payload["assistant_message"]["role"], "assistant")
-        self.assertEqual(len(payload["event_ids"]), 6)
+        self.assertEqual(len(payload["event_ids"]), 7)
         self.assertTrue(payload["workspace_projection"]["projection_updated"])
         self.assertEqual(payload["workspace_projection"]["snapshot"]["default_view"], "home")
         self.assertEqual(payload["workspace_projection"]["snapshot"]["default_lang"], "en")
@@ -211,7 +211,68 @@ class MessageApiTest(unittest.TestCase):
         )
         self.assertEqual(first_payload["event_ids"], second_payload["event_ids"])
         self.assertEqual(len(store.messages_for("conv-dup-http")), 2)
-        self.assertEqual(len(store.events_for("conv-dup-http")), 6)
+        self.assertEqual(len(store.events_for("conv-dup-http")), 7)
+
+    def test_post_message_interface_demonstrates_target_clarification_paths(self) -> None:
+        store = InMemoryRuntimeTurnStore()
+        api = create_default_message_api(store=store)
+
+        clarify_status, _headers, clarify_payload = _post_json(
+            api,
+            "/message",
+            _message_body(
+                conversation_id="conv-interface-clarify",
+                client_message_id="client-interface-clarify-1",
+                text="I want to learn AI",
+            ),
+        )
+        _post_json(
+            api,
+            "/message",
+            _message_body(
+                conversation_id="conv-interface-converge",
+                client_message_id="client-interface-converge-1",
+                text="I want to learn AI",
+            ),
+        )
+        converge_status, _headers, converge_payload = _post_json(
+            api,
+            "/message",
+            _message_body(
+                conversation_id="conv-interface-converge",
+                client_message_id="client-interface-converge-2",
+                text="I want to build a RAG assistant for my notes",
+            ),
+        )
+        _post_json(
+            api,
+            "/message",
+            _message_body(
+                conversation_id="conv-interface-fallback",
+                client_message_id="client-interface-fallback-0",
+                text="I want to learn AI",
+            ),
+        )
+        for index in range(1, 6):
+            fallback_status, _headers, fallback_payload = _post_json(
+                api,
+                "/message",
+                _message_body(
+                    conversation_id="conv-interface-fallback",
+                    client_message_id=f"client-interface-fallback-{index}",
+                    text="still broad",
+                ),
+            )
+
+        self.assertEqual(clarify_status, "200 OK")
+        self.assertEqual(clarify_payload["assistant_message"]["metadata"]["clarification_status"], "clarifying")
+        self.assertEqual(converge_status, "200 OK")
+        self.assertEqual(converge_payload["assistant_message"]["metadata"]["clarification_status"], "stable")
+        self.assertEqual(store.runtime_state_for("conv-interface-converge").phase, "baseline")
+        self.assertEqual(fallback_status, "200 OK")
+        self.assertEqual(fallback_payload["assistant_message"]["metadata"]["clarification_status"], "candidate_fallback")
+        self.assertEqual(len(fallback_payload["assistant_message"]["metadata"]["candidate_targets"]), 3)
+        self.assertIsNotNone(fallback_payload["assistant_message"]["metadata"]["recommended_target"])
 
     def test_duplicate_client_message_without_conversation_id_uses_server_conversation(self) -> None:
         api = create_default_message_api()

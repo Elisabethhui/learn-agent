@@ -120,6 +120,7 @@ def _fake_text(*, prompt_job_type: str, lang: str, user_text: str) -> str:
     if lang == "zh":
         replies = {
             "target_clarification_reply": f"我已收到：{user_text}。我们先把学习目标整理成一个可执行、可检查的结果。",
+            "candidate_target_explanation": f"我已收到：{user_text}。已经达到澄清轮次上限，我会给出候选目标并推荐一个可先执行的方向。",
             "baseline_reply": f"我已收到：{user_text}。下一步可以用几个小问题确认当前基础，再决定起点。",
             "learning_step_reply": f"我已收到：{user_text}。我会给出一个小步学习任务，并保持可验证。",
             "checkpoint_reply": f"我已收到：{user_text}。我们可以用一个轻量检查点确认理解程度。",
@@ -131,6 +132,7 @@ def _fake_text(*, prompt_job_type: str, lang: str, user_text: str) -> str:
     else:
         replies = {
             "target_clarification_reply": f"I received: {user_text}. Let's shape the learning goal into an executable, checkable outcome first.",
+            "candidate_target_explanation": f"I received: {user_text}. We reached the clarification limit, so I'll show candidate targets and recommend one practical direction.",
             "baseline_reply": f"I received: {user_text}. Next, we can use a few small questions to confirm your current baseline.",
             "learning_step_reply": f"I received: {user_text}. I'll suggest one small learning step that stays easy to verify.",
             "checkpoint_reply": f"I received: {user_text}. We can use a lightweight checkpoint to check understanding.",

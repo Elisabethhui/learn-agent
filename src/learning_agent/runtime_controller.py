@@ -12,7 +12,8 @@ from .model_provider import (
 )
 from .prompt_runner import PromptJob, PromptJobMessage, PromptJobType, PromptRunner
 from .runtime_shell import RuntimeEvent
-from .target_intake import TargetClarifier
+from .runtime_policy import LEARNING_RUNTIME_POLICY
+from .target_intake import ClarificationRound, TargetClarificationResult, TargetClarifier
 from .workspace_shell import WorkspaceConversationTurn, WorkspaceRuntimeStatusSnapshot, WorkspaceShellSnapshot
 
 
@@ -67,6 +68,18 @@ class RuntimeSession:
     last_seen_at: datetime
     provider_mode: str
     runtime_status: str
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RuntimeState:
+    conversation_id: str
+    phase: ConversationPhase = "target_clarification"
+    vague_target: str | None = None
+    clarification_rounds: tuple[ClarificationRound, ...] = ()
+    stable_target: str | None = None
+    candidate_targets: tuple[Mapping[str, object], ...] = ()
+    recommended_target: Mapping[str, object] | None = None
     metadata: Mapping[str, object] = field(default_factory=dict)
 
 
@@ -201,7 +214,17 @@ class RuntimeSessionStore(ABC):
         raise NotImplementedError
 
 
-class RuntimeTurnStore(ConversationStore, RuntimeEventStore, RuntimeSessionStore, TurnIdempotencyStore, ABC):
+class RuntimeStateStore(ABC):
+    @abstractmethod
+    def runtime_state_for(self, conversation_id: str) -> RuntimeState:
+        raise NotImplementedError
+
+    @abstractmethod
+    def save_runtime_state(self, state: RuntimeState) -> None:
+        raise NotImplementedError
+
+
+class RuntimeTurnStore(ConversationStore, RuntimeEventStore, RuntimeSessionStore, TurnIdempotencyStore, RuntimeStateStore, ABC):
     pass
 
 
@@ -211,6 +234,7 @@ class InMemoryRuntimeTurnStore(RuntimeTurnStore):
         self._messages: dict[str, tuple[ConversationMessage, ...]] = {}
         self._events: dict[str, tuple[RuntimeEvent, ...]] = {}
         self._sessions: dict[str, RuntimeSession] = {}
+        self._runtime_states: dict[str, RuntimeState] = {}
         self._turns: dict[tuple[str, str], StoredTurnRecord] = {}
         self._user_messages_by_client_id: dict[tuple[str, str], str] = {}
         self._active_conversation_id: str | None = None
@@ -313,6 +337,12 @@ class InMemoryRuntimeTurnStore(RuntimeTurnStore):
         self._sessions[conversation_id] = session
         return session
 
+    def runtime_state_for(self, conversation_id: str) -> RuntimeState:
+        return self._runtime_states.get(conversation_id, RuntimeState(conversation_id=conversation_id))
+
+    def save_runtime_state(self, state: RuntimeState) -> None:
+        self._runtime_states[state.conversation_id] = state
+
 
 class WorkspaceProjector:
     def project(
@@ -408,23 +438,61 @@ class AgentRuntimeController:
         )
 
         messages_before_reply = self._store.messages_for(conversation_id)
-        detected_intent = _detect_intent(normalized_text)
+        state_before = self._store.runtime_state_for(conversation_id)
+        detected_intent = self._route_phase(state_before, normalized_text)
         event_ids.append(
             self._append_event(
                 conversation_id,
-                "controller.intent_detected",
-                "Intent detected",
-                "The controller classified the natural-language message server-side.",
+                "controller.phase_routed",
+                "Conversation phase routed",
+                "The controller routed the message using server-owned conversation phase.",
                 {
                     "message_id": user_message.message_id,
+                    "phase_before": state_before.phase,
                     "detected_intent": detected_intent.intent,
                     "confidence": detected_intent.confidence,
+                    "reason": detected_intent.reason,
                 },
                 session_id=session.session_id,
                 message_refs=(user_message.message_id,),
-                event_key=_turn_event_key(conversation_id, command.client_message_id, "controller.intent_detected"),
+                event_key=_turn_event_key(conversation_id, command.client_message_id, "controller.phase_routed"),
             )
         )
+
+        state_after, clarification_outcome = self._apply_phase_message(
+            state=state_before,
+            user_text=normalized_text,
+            messages=messages_before_reply,
+        )
+        self._store.save_runtime_state(state_after)
+        if clarification_outcome is not None:
+            event_ids.append(
+                self._append_event(
+                    conversation_id,
+                    "target_clarification.outcome",
+                    "Target clarification outcome",
+                    "The target clarification policy produced a deterministic outcome.",
+                    {
+                        "phase_before": state_before.phase,
+                        "phase_after": state_after.phase,
+                        "status": clarification_outcome.status,
+                        "rounds_used": clarification_outcome.rounds_used,
+                        "max_rounds": LEARNING_RUNTIME_POLICY.clarification.max_rounds,
+                        "stable_target": clarification_outcome.stable_target,
+                        "candidate_targets": tuple(candidate.label for candidate in clarification_outcome.candidates),
+                        "recommended_target": clarification_outcome.recommended_target.label
+                        if clarification_outcome.recommended_target is not None
+                        else None,
+                    },
+                    session_id=session.session_id,
+                    message_refs=(user_message.message_id,),
+                    event_key=_turn_event_key(
+                        conversation_id,
+                        command.client_message_id,
+                        "target_clarification.outcome",
+                    ),
+                )
+            )
         event_ids.append(
             self._append_event(
                 conversation_id,
@@ -444,6 +512,8 @@ class AgentRuntimeController:
             messages=messages_before_reply,
             lang=command.lang,
             view=command.view,
+            runtime_state=state_after,
+            clarification_outcome=clarification_outcome,
         )
         prompt_result = self._prompt_runner.run(prompt_job)
         event_ids.append(
@@ -482,10 +552,12 @@ class AgentRuntimeController:
                 client_message_id=None,
                 metadata={
                     "detected_intent": detected_intent.intent,
+                    "conversation_phase": state_after.phase,
                     "prompt_result_intent": prompt_result.intent,
                     "prompt_result_confidence": prompt_result.confidence,
                     "provider_mode": prompt_result.provider_status.mode,
                     "in_reply_to": user_message.message_id,
+                    **_clarification_metadata(clarification_outcome),
                 },
             )
             self._store.append_message(assistant_message)
@@ -662,21 +734,39 @@ class AgentRuntimeController:
         messages: Sequence[ConversationMessage],
         lang: str,
         view: str,
+        runtime_state: RuntimeState,
+        clarification_outcome: TargetClarificationResult | None,
     ) -> PromptJob:
         context: dict[str, object] = {}
-        if detected_intent.intent == "target_clarification":
-            clarification = self._target_clarifier.resolve(user_text, ())
+        job_type = _prompt_job_type_for_intent(detected_intent.intent)
+        if clarification_outcome is not None:
+            clarification = clarification_outcome
+            job_type = (
+                "candidate_target_explanation"
+                if clarification.status == "candidate_fallback"
+                else "target_clarification_reply"
+            )
             context = {
                 "clarification_status": clarification.status,
                 "rounds_used": clarification.rounds_used,
+                "max_rounds": LEARNING_RUNTIME_POLICY.clarification.max_rounds,
+                "vague_target": runtime_state.vague_target,
                 "stable_target": clarification.stable_target,
-                "candidate_targets": tuple(candidate.label for candidate in clarification.candidates),
+                "candidate_targets": tuple(
+                    {
+                        "label": candidate.label,
+                        "rationale": candidate.rationale,
+                        "confidence": candidate.confidence,
+                    }
+                    for candidate in clarification.candidates
+                ),
                 "recommended_target": clarification.recommended_target.label
                 if clarification.recommended_target is not None
                 else None,
+                "recommendation_reason": clarification.recommendation_reason,
             }
         return PromptJob(
-            job_type=_prompt_job_type_for_intent(detected_intent.intent),
+            job_type=job_type,
             intent=detected_intent.intent,
             confidence=detected_intent.confidence,
             user_text=user_text,
@@ -684,6 +774,80 @@ class AgentRuntimeController:
             view=view,
             recent_messages=tuple(_to_prompt_job_message(message) for message in messages),
             context=context,
+        )
+
+    def _route_phase(self, state: RuntimeState, user_text: str) -> DetectedIntent:
+        if state.phase == "target_clarification" and state.vague_target is not None:
+            return DetectedIntent(
+                intent="target_clarification",
+                confidence=0.88,
+                reason="conversation phase is target_clarification; user message is treated as a clarification answer",
+            )
+        return _detect_intent(user_text)
+
+    def _apply_phase_message(
+        self,
+        *,
+        state: RuntimeState,
+        user_text: str,
+        messages: Sequence[ConversationMessage],
+    ) -> tuple[RuntimeState, TargetClarificationResult | None]:
+        starts_target_clarification = _detect_intent(user_text).intent == "target_clarification"
+        has_active_target_clarification = state.phase == "target_clarification" and state.vague_target is not None
+        if not has_active_target_clarification and not starts_target_clarification:
+            return state, None
+
+        vague_target = state.vague_target or user_text
+        rounds = state.clarification_rounds
+        if state.vague_target is not None:
+            rounds = rounds + (
+                ClarificationRound(
+                    round_number=len(rounds) + 1,
+                    question=_last_assistant_text(messages) or "What learning target should I optimize for?",
+                    answer=user_text,
+                    is_clear=_is_clear_target_answer(user_text),
+                ),
+            )
+        clarification = self._target_clarifier.resolve(vague_target, rounds)
+        phase_after: ConversationPhase = state.phase
+        stable_target = state.stable_target
+        if clarification.status == "stable" and clarification.stable_target is not None:
+            phase_after = "baseline"
+            stable_target = clarification.stable_target
+        elif clarification.status == "candidate_fallback" and clarification.recommended_target is not None:
+            stable_target = clarification.recommended_target.label
+
+        return (
+            replace(
+                state,
+                phase=phase_after,
+                vague_target=vague_target,
+                clarification_rounds=rounds,
+                stable_target=stable_target,
+                candidate_targets=tuple(
+                    {
+                        "label": candidate.label,
+                        "rationale": candidate.rationale,
+                        "confidence": candidate.confidence,
+                    }
+                    for candidate in clarification.candidates
+                ),
+                recommended_target=(
+                    {
+                        "label": clarification.recommended_target.label,
+                        "rationale": clarification.recommended_target.rationale,
+                        "confidence": clarification.recommended_target.confidence,
+                    }
+                    if clarification.recommended_target is not None
+                    else None
+                ),
+                metadata={
+                    **dict(state.metadata),
+                    "clarification_status": clarification.status,
+                    "clarification_rounds_used": clarification.rounds_used,
+                },
+            ),
+            clarification,
         )
 
 
@@ -702,6 +866,34 @@ def _detect_intent(text: str) -> DetectedIntent:
     if _contains_any(normalized, ("review", "复习")):
         return DetectedIntent(intent="review", confidence=0.66, reason="message asks for review")
     return DetectedIntent(intent="general_support", confidence=0.55, reason="default conversation support intent")
+
+
+def _is_clear_target_answer(text: str) -> bool:
+    normalized = text.strip().lower()
+    if len(normalized.split()) >= 6:
+        return True
+    return _contains_any(normalized, ("so that", "by building", "project", "工作", "项目", "为了", "用来", "能够"))
+
+
+def _last_assistant_text(messages: Sequence[ConversationMessage]) -> str | None:
+    for message in reversed(messages):
+        if message.role == "assistant":
+            return message.text
+    return None
+
+
+def _clarification_metadata(clarification: TargetClarificationResult | None) -> dict[str, object]:
+    if clarification is None:
+        return {}
+    return {
+        "clarification_status": clarification.status,
+        "clarification_rounds_used": clarification.rounds_used,
+        "stable_target": clarification.stable_target,
+        "candidate_targets": tuple(candidate.label for candidate in clarification.candidates),
+        "recommended_target": clarification.recommended_target.label
+        if clarification.recommended_target is not None
+        else None,
+    }
 
 
 def _to_workspace_turn(message: ConversationMessage) -> WorkspaceConversationTurn:
