@@ -8,14 +8,11 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .model_provider import (
     FakeNoKeyModelProvider,
-    ModelConfig,
-    ModelProvider,
-    ModelRequest,
-    ProviderMessage,
     ProviderStatus,
-    ResponseSchema,
 )
+from .prompt_runner import PromptJob, PromptJobMessage, PromptJobType, PromptRunner
 from .runtime_shell import RuntimeEvent
+from .target_intake import TargetClarifier
 from .workspace_shell import WorkspaceConversationTurn, WorkspaceShellSnapshot
 
 
@@ -78,55 +75,6 @@ class DetectedIntent:
     intent: ConversationPhase
     confidence: float
     reason: str
-
-
-@dataclass(frozen=True)
-class PromptRunResult:
-    assistant_text: str
-    provider_status: ProviderStatus
-    usage: Mapping[str, int]
-    structured_payload: Mapping[str, object] | None = None
-
-
-class PromptRunner:
-    def __init__(
-        self,
-        provider: ModelProvider,
-        *,
-        model_config: ModelConfig | None = None,
-    ):
-        self._provider = provider
-        self._model_config = model_config or ModelConfig(model="fake-no-key")
-        self.runs = 0
-
-    def run(
-        self,
-        *,
-        messages: Sequence[ConversationMessage],
-        prompt_job_type: str,
-        lang: str,
-        view: str,
-        response_schema: ResponseSchema | None = None,
-    ) -> PromptRunResult:
-        self.runs += 1
-        response = self._provider.generate(
-            ModelRequest(
-                messages=tuple(_to_provider_message(message) for message in messages),
-                config=self._model_config,
-                response_schema=response_schema,
-                metadata={
-                    "prompt_job_type": prompt_job_type,
-                    "lang": _normalize_lang(lang),
-                    "view": _normalize_view(view),
-                },
-            )
-        )
-        return PromptRunResult(
-            assistant_text=response.text,
-            provider_status=response.provider_status,
-            usage=response.usage,
-            structured_payload=response.structured_payload,
-        )
 
 
 @dataclass(frozen=True)
@@ -372,11 +320,13 @@ class AgentRuntimeController:
         store: RuntimeTurnStore,
         prompt_runner: PromptRunner,
         projector: WorkspaceProjector | None = None,
+        target_clarifier: TargetClarifier | None = None,
         now_provider=None,
     ):
         self._store = store
         self._prompt_runner = prompt_runner
         self._projector = projector or WorkspaceProjector()
+        self._target_clarifier = target_clarifier or TargetClarifier()
         self._now_provider = now_provider or (lambda: datetime.now(timezone.utc))
 
     def handle_message(self, command: MessageCommand) -> AgentTurnResult:
@@ -453,13 +403,14 @@ class AgentRuntimeController:
             )
         )
 
-        prompt_job_type = _prompt_job_type_for_intent(detected_intent.intent)
-        prompt_result = self._prompt_runner.run(
+        prompt_job = self._prompt_job_for_turn(
+            detected_intent=detected_intent,
+            user_text=normalized_text,
             messages=messages_before_reply,
-            prompt_job_type=prompt_job_type,
             lang=command.lang,
             view=command.view,
         )
+        prompt_result = self._prompt_runner.run(prompt_job)
         event_ids.append(
             self._append_event(
                 conversation_id,
@@ -469,6 +420,8 @@ class AgentRuntimeController:
                 {
                     "provider_mode": prompt_result.provider_status.mode,
                     "provider_status": prompt_result.provider_status.status,
+                    "prompt_result_intent": prompt_result.intent,
+                    "prompt_result_confidence": prompt_result.confidence,
                     "usage": dict(prompt_result.usage),
                     "structured_payload": dict(prompt_result.structured_payload)
                     if prompt_result.structured_payload is not None
@@ -490,10 +443,12 @@ class AgentRuntimeController:
             assistant_message = self._message(
                 conversation_id=conversation_id,
                 role="assistant",
-                text=prompt_result.assistant_text,
+                text=prompt_result.reply_text,
                 client_message_id=None,
                 metadata={
                     "detected_intent": detected_intent.intent,
+                    "prompt_result_intent": prompt_result.intent,
+                    "prompt_result_confidence": prompt_result.confidence,
                     "provider_mode": prompt_result.provider_status.mode,
                     "in_reply_to": user_message.message_id,
                 },
@@ -632,6 +587,38 @@ class AgentRuntimeController:
         )
         return event_id
 
+    def _prompt_job_for_turn(
+        self,
+        *,
+        detected_intent: DetectedIntent,
+        user_text: str,
+        messages: Sequence[ConversationMessage],
+        lang: str,
+        view: str,
+    ) -> PromptJob:
+        context: dict[str, object] = {}
+        if detected_intent.intent == "target_clarification":
+            clarification = self._target_clarifier.resolve(user_text, ())
+            context = {
+                "clarification_status": clarification.status,
+                "rounds_used": clarification.rounds_used,
+                "stable_target": clarification.stable_target,
+                "candidate_targets": tuple(candidate.label for candidate in clarification.candidates),
+                "recommended_target": clarification.recommended_target.label
+                if clarification.recommended_target is not None
+                else None,
+            }
+        return PromptJob(
+            job_type=_prompt_job_type_for_intent(detected_intent.intent),
+            intent=detected_intent.intent,
+            confidence=detected_intent.confidence,
+            user_text=user_text,
+            lang=lang,
+            view=view,
+            recent_messages=tuple(_to_prompt_job_message(message) for message in messages),
+            context=context,
+        )
+
 
 def _detect_intent(text: str) -> DetectedIntent:
     normalized = text.lower()
@@ -669,8 +656,8 @@ def _to_workspace_turn(message: ConversationMessage) -> WorkspaceConversationTur
     )
 
 
-def _to_provider_message(message: ConversationMessage) -> ProviderMessage:
-    return ProviderMessage(
+def _to_prompt_job_message(message: ConversationMessage) -> PromptJobMessage:
+    return PromptJobMessage(
         role=message.role,
         text=message.text,
         metadata={
@@ -682,7 +669,7 @@ def _to_provider_message(message: ConversationMessage) -> ProviderMessage:
     )
 
 
-def _prompt_job_type_for_intent(intent: ConversationPhase) -> str:
+def _prompt_job_type_for_intent(intent: ConversationPhase) -> PromptJobType:
     return {
         "target_clarification": "target_clarification_reply",
         "baseline": "baseline_reply",

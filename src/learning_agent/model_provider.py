@@ -84,6 +84,10 @@ class FakeNoKeyModelProvider(ModelProvider):
             "prompt_job_type": prompt_job_type,
             "provider_mode": "no-key",
             "deterministic": True,
+            "intent": _intent_for_prompt_job_type(prompt_job_type),
+            "confidence": 0.72 if prompt_job_type != "general_support_reply" else 0.55,
+            "reply_text": text,
+            "provider_status": {"mode": "no-key", "status": "completed"},
         }
         if request.response_schema is not None:
             structured_payload = {
@@ -136,3 +140,17 @@ def _fake_text(*, prompt_job_type: str, lang: str, user_text: str) -> str:
             "fallback_reply": "The model path is unavailable, but your message was saved. We can continue with a conservative reply.",
         }
     return replies.get(prompt_job_type, replies["general_support_reply"])
+
+
+def _intent_for_prompt_job_type(prompt_job_type: str) -> str:
+    return {
+        "target_clarification_reply": "target_clarification",
+        "candidate_target_explanation": "target_clarification",
+        "baseline_reply": "baseline",
+        "learning_step_reply": "learning",
+        "checkpoint_reply": "checkpoint",
+        "review_reply": "review",
+        "target_revision_reply": "target_revision",
+        "general_support_reply": "general_support",
+        "fallback_reply": "general_support",
+    }.get(prompt_job_type, "general_support")

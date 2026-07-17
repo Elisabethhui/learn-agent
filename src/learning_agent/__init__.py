@@ -119,6 +119,7 @@ from .target_flow import (
     build_demo_target_flow_snapshot,
     build_target_flow_backend,
 )
+from .prompt_runner import PromptJob, PromptJobMessage, PromptRunResult, PromptRunner
 
 __all__ = [
     "AdjustmentRule",
@@ -149,6 +150,10 @@ __all__ = [
     "NamingConventions",
     "FIVE_STAGE_CURRICULUM",
     "PrerequisiteSignal",
+    "PromptJob",
+    "PromptJobMessage",
+    "PromptRunResult",
+    "PromptRunner",
     "SourceIntake",
     "SourceMaterial",
     "NO_SOURCE_FALLBACK_ORDER",

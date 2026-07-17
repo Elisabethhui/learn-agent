@@ -53,6 +53,7 @@ class RuntimeControllerTest(unittest.TestCase):
         self.assertEqual(result.workspace_projection.snapshot.default_lang, "zh")
         self.assertEqual(result.workspace_projection.snapshot.default_view, "home")
         self.assertIn("conv-001", result.workspace_projection.signal)
+        self.assertTrue(all(event_id.startswith("evt-") for event_id in result.appended_event_ids))
         self.assertEqual(
             [message.role for message in store.messages_for("conv-001")],
             ["user", "assistant"],
@@ -125,7 +126,62 @@ class RuntimeControllerTest(unittest.TestCase):
         self.assertIn("No API key", result.provider_status.summary)
         self.assertEqual(provider.requests[0].config.model, "fake-no-key")
         self.assertEqual(provider.requests[0].metadata["prompt_job_type"], "review_reply")
+        self.assertEqual(provider.requests[0].messages[0].role, "system")
         self.assertEqual(provider.requests[0].messages[-1].role, "user")
+        self.assertTrue(provider.requests[0].messages[-1].metadata["prompt_job_input"])
+
+    def test_target_clarification_reply_generation_returns_typed_prompt_result(self) -> None:
+        provider = NoKeyModelProvider()
+        controller = AgentRuntimeController(
+            store=InMemoryRuntimeTurnStore(),
+            prompt_runner=PromptRunner(provider),
+        )
+
+        result = controller.handle_message(
+            MessageCommand(
+                conversation_id="conv-target",
+                client_message_id="client-target",
+                text="I want to learn vector databases",
+                lang="en",
+                view="home",
+            )
+        )
+
+        request = provider.requests[0]
+        self.assertEqual(request.metadata["prompt_job_type"], "target_clarification_reply")
+        self.assertEqual(request.response_schema.name, "typed_prompt_result")
+        self.assertEqual(request.messages[-1].metadata["context"]["clarification_status"], "clarifying")
+        self.assertEqual(result.detected_intent.intent, "target_clarification")
+        self.assertEqual(result.assistant_message.metadata["prompt_result_intent"], "target_clarification")
+        self.assertGreaterEqual(result.assistant_message.metadata["prompt_result_confidence"], 0.0)
+        self.assertEqual(result.provider_status.mode, "no-key")
+        self.assertIn("vector databases", result.assistant_message.text)
+
+    def test_general_support_fallback_is_text_first_but_carries_provider_status(self) -> None:
+        provider = NoKeyModelProvider()
+        controller = AgentRuntimeController(
+            store=InMemoryRuntimeTurnStore(),
+            prompt_runner=PromptRunner(provider),
+        )
+
+        result = controller.handle_message(
+            MessageCommand(
+                conversation_id="conv-general",
+                client_message_id="client-general",
+                text="hello there",
+                lang="en",
+                view="home",
+            )
+        )
+
+        request = provider.requests[0]
+        self.assertEqual(result.detected_intent.intent, "general_support")
+        self.assertEqual(request.metadata["prompt_job_type"], "general_support_reply")
+        self.assertIsNone(request.response_schema)
+        self.assertEqual(result.assistant_message.metadata["prompt_result_intent"], "general_support")
+        self.assertEqual(result.provider_status.status, "completed")
+        self.assertFalse(result.provider_status.degraded)
+        self.assertIn("No API key", result.provider_status.summary)
 
     def test_fake_provider_uses_same_low_level_request_shape_as_real_provider(self) -> None:
         provider = NoKeyModelProvider()
