@@ -103,6 +103,11 @@ from .runtime_shell import (
     render_dashboard_html,
     serve_dashboard,
 )
+from .workspace_shell import (
+    build_workspace_shell_app,
+    render_workspace_shell_html,
+    serve_workspace_shell,
+)
 from .target_flow import (
     MockTargetFlowBackend,
     TargetConvergenceState,
@@ -223,6 +228,9 @@ __all__ = [
     "build_target_flow_backend",
     "build_dashboard_app",
     "build_mock_runtime_state",
+    "build_workspace_shell_app",
     "render_dashboard_html",
+    "render_workspace_shell_html",
     "serve_dashboard",
+    "serve_workspace_shell",
 ]
