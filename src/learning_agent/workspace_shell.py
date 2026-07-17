@@ -7,6 +7,7 @@ from typing import Callable, Iterable
 from urllib.parse import parse_qs, urlencode
 from wsgiref.simple_server import make_server
 
+from .provenance import SUPPORTED_SOURCE_TYPES
 from .runtime_shell import build_mock_runtime_state
 
 
@@ -57,8 +58,107 @@ class WorkspaceHomeSnapshot:
     composer_en: str
 
 
+@dataclass(frozen=True)
+class WorkspacePathStageCard:
+    stage_name: str
+    stage_label: str
+    order: int
+    stage_status: str
+    objective: str
+    checkpoint_id: str
+    checkpoint_status: str
+    checkpoint_action: str
+    review_probe_id: str
+    review_status: str
+    remediation_status: str
+    remediation_before_rollback: bool
+    rollback_order: str
+    remediation_steps: tuple[str, ...]
+    continue_link: str
+    stage_note: str
+
+
+@dataclass(frozen=True)
+class WorkspacePathVersionCard:
+    version_id: str
+    status: str
+    target_label: str
+
+
+@dataclass(frozen=True)
+class WorkspacePathSnapshot:
+    curriculum_id: str
+    lifecycle_state: str
+    current_stage: str
+    curriculum_progression: str
+    checkpoint_state: str
+    review_state: str
+    remediation_state: str
+    version_history_note: str
+    stages: tuple[WorkspacePathStageCard, ...]
+    version_history: tuple[WorkspacePathVersionCard, ...]
+
+
+@dataclass(frozen=True)
+class MaterialsProcessingStep:
+    label: str
+    value: str
+    state: str
+
+
+@dataclass(frozen=True)
+class MaterialsSourceCard:
+    source_material_id: str
+    source_type: str
+    ingest_status: str
+    origin_uri: str
+    authorization_scope: tuple[str, ...]
+    processing_steps: tuple[MaterialsProcessingStep, ...]
+    contribution_ids: tuple[str, ...]
+    confidence: str
+    detach_state: str
+    recompute_state: str
+    summary_note: str
+
+
+@dataclass(frozen=True)
+class MaterialsContributionCard:
+    contribution_id: str
+    source_material_id: str
+    plugin_id: str
+    plugin_version: str
+    version: str
+    confidence: str
+    detach_state: str
+    transformation_lineage: tuple[str, ...]
+    derived_entry_ids: tuple[str, ...]
+    provenance_note: str
+
+
+@dataclass(frozen=True)
+class MaterialsProvenanceSnapshot:
+    supported_source_types: tuple[str, ...]
+    source_material_count: int
+    contribution_count: int
+    average_confidence: str
+    confidence_range: str
+    attached_count: int
+    detached_count: int
+    recompute_pending_count: int
+    latest_operation: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class MaterialsLibrarySnapshot:
+    supported_source_types: tuple[str, ...]
+    source_materials: tuple[MaterialsSourceCard, ...]
+    contribution_records: tuple[MaterialsContributionCard, ...]
+    provenance_summary: MaterialsProvenanceSnapshot
+
+
 def _build_default_home_snapshot() -> WorkspaceHomeSnapshot:
-    runtime_state = build_mock_runtime_state()
+    runtime_state = _build_workspace_runtime_state()
     return WorkspaceHomeSnapshot(
         current_target_zh=f"当前目标：{runtime_state.current_target.label}",
         current_target_en=f"Current target: {runtime_state.current_target.label}",
@@ -123,6 +223,159 @@ def _build_default_home_snapshot() -> WorkspaceHomeSnapshot:
     )
 
 
+def _build_default_path_snapshot() -> WorkspacePathSnapshot:
+    runtime_state = _build_workspace_runtime_state()
+    curriculum = runtime_state.curriculum
+    stage_progression = curriculum.execution.stage_progression
+    stage_objectives = {
+        "Foundation": "cover prerequisites and stabilize the learner's starting point",
+        "Core": "build the central concepts and core procedures",
+        "Application": "transfer the target into novel or slightly altered contexts",
+        "Reinforcement": "stabilize recall, reduce errors, and strengthen automaticity",
+        "Review": "maintain the target with lightweight review and retention checks",
+    }
+    stages = tuple(
+        WorkspacePathStageCard(
+            stage_name=stage.stage_name,
+            stage_label=stage.stage_name,
+            order=stage.order,
+            stage_status=stage.stage_status,
+            objective=stage_objectives[stage.stage_name],
+            checkpoint_id=stage.checkpoint_plan.checkpoint_id,
+            checkpoint_status=stage.checkpoint_status,
+            checkpoint_action=stage.checkpoint_execution.next_action,
+            review_probe_id=stage.review_plan.review_probe_id,
+            review_status=stage.review_status,
+            remediation_status=stage.remediation_status,
+            remediation_before_rollback=stage.checkpoint_plan.remediation_before_rollback,
+            rollback_order=stage.checkpoint_execution.rollback_order,
+            remediation_steps=stage.checkpoint_plan.remediation_steps,
+            continue_link="/?view=home",
+            stage_note=(
+                "This node is read-only and only points back to the conversation surface."
+            ),
+        )
+        for stage in stage_progression
+    )
+    version_history = tuple(
+        WorkspacePathVersionCard(
+            version_id=version.version_id,
+            status=version.status,
+            target_label=version.target_label,
+        )
+        for version in curriculum.version_chain
+    )
+    return WorkspacePathSnapshot(
+        curriculum_id=curriculum.curriculum_id,
+        lifecycle_state=curriculum.lifecycle_state,
+        current_stage=curriculum.current_stage,
+        curriculum_progression=curriculum.execution.curriculum_progression,
+        checkpoint_state=curriculum.checkpoint_state,
+        review_state=curriculum.review_state,
+        remediation_state=curriculum.execution.remediation_status,
+        version_history_note="Curriculum lifecycle state stays separate from version history.",
+        stages=stages,
+        version_history=version_history,
+    )
+
+
+def _build_default_materials_snapshot() -> MaterialsLibrarySnapshot:
+    runtime_state = _build_workspace_runtime_state()
+    source_materials = runtime_state.provenance.source_materials
+    contribution_records = runtime_state.provenance.contribution_records
+
+    def _state_for_material(source_material_id: str) -> tuple[str, str]:
+        related_records = tuple(
+            record for record in contribution_records if record.source_material_id == source_material_id
+        )
+        if not related_records:
+            return "none", "clear"
+        detach_state = related_records[-1].detach_state
+        recompute_state = "recompute pending" if any(record.detach_state == "recompute_pending" for record in related_records) else "clear"
+        return detach_state, recompute_state
+
+    def _confidence_for_material(source_material_id: str) -> str:
+        related_records = tuple(
+            record for record in contribution_records if record.source_material_id == source_material_id
+        )
+        if not related_records:
+            return "—"
+        latest_record = related_records[-1]
+        return f"{latest_record.confidence:.2f}"
+
+    material_cards = []
+    for material in source_materials:
+        related_records = tuple(
+            record for record in contribution_records if record.source_material_id == material.source_material_id
+        )
+        detach_state, recompute_state = _state_for_material(material.source_material_id)
+        processing_steps = (
+            MaterialsProcessingStep(label="Raw", value=material.ingest_status, state="complete"),
+            MaterialsProcessingStep(label="Draft", value=f"{len(related_records)} contribution(s)", state="active" if related_records else "idle"),
+            MaterialsProcessingStep(label="Canonical", value="not asserted in UI", state="guarded"),
+        )
+        material_cards.append(
+            MaterialsSourceCard(
+                source_material_id=material.source_material_id,
+                source_type=material.source_type,
+                ingest_status=material.ingest_status,
+                origin_uri=material.origin_uri,
+                authorization_scope=material.authorization_scope,
+                processing_steps=processing_steps,
+                contribution_ids=tuple(record.contribution_id for record in related_records),
+                confidence=_confidence_for_material(material.source_material_id),
+                detach_state=detach_state,
+                recompute_state=recompute_state,
+                summary_note="Read-only snapshot; canonical truth remains in owning modules.",
+            )
+        )
+
+    contribution_cards = tuple(
+        MaterialsContributionCard(
+            contribution_id=record.contribution_id,
+            source_material_id=record.source_material_id,
+            plugin_id=record.plugin_id,
+            plugin_version=record.plugin_version,
+            version=str(record.version),
+            confidence=f"{record.confidence:.2f}",
+            detach_state=record.detach_state,
+            transformation_lineage=record.transformation_lineage,
+            derived_entry_ids=record.derived_entry_ids,
+            provenance_note="Detached and recompute states stay visible without exposing the full graph.",
+        )
+        for record in contribution_records
+    )
+
+    confidence_values = [record.confidence for record in contribution_records]
+    confidence_average = sum(confidence_values) / len(confidence_values) if confidence_values else 0.0
+    confidence_range = (
+        f"{min(confidence_values):.2f} - {max(confidence_values):.2f}" if confidence_values else "—"
+    )
+    provenance_summary = MaterialsProvenanceSnapshot(
+        supported_source_types=SUPPORTED_SOURCE_TYPES,
+        source_material_count=len(source_materials),
+        contribution_count=len(contribution_records),
+        average_confidence=f"{confidence_average:.2f}" if confidence_values else "—",
+        confidence_range=confidence_range,
+        attached_count=runtime_state.provenance.attached_count,
+        detached_count=runtime_state.provenance.detached_count,
+        recompute_pending_count=runtime_state.provenance.recompute_pending_count,
+        latest_operation=runtime_state.provenance.latest_operation,
+        updated_at=runtime_state.provenance.updated_at.strftime("%Y-%m-%d %H:%M UTC"),
+    )
+
+    return MaterialsLibrarySnapshot(
+        supported_source_types=SUPPORTED_SOURCE_TYPES,
+        source_materials=tuple(material_cards),
+        contribution_records=contribution_cards,
+        provenance_summary=provenance_summary,
+    )
+
+
+def _build_workspace_runtime_state():
+    return build_mock_runtime_state()
+
+
 @dataclass(frozen=True)
 class WorkspaceShellSnapshot:
     default_view: str = "home"
@@ -131,6 +384,8 @@ class WorkspaceShellSnapshot:
     available_languages: tuple[str, ...] = _LANG_ORDER
     read_only: bool = True
     home: WorkspaceHomeSnapshot = field(default_factory=_build_default_home_snapshot)
+    path: WorkspacePathSnapshot = field(default_factory=_build_default_path_snapshot)
+    materials: MaterialsLibrarySnapshot = field(default_factory=_build_default_materials_snapshot)
 
 
 _VIEW_COPY = {
@@ -147,16 +402,16 @@ _VIEW_COPY = {
         en_title="Materials Library",
         zh_kicker="独立视图 / Independent view",
         en_kicker="Independent view / 独立视图",
-        zh_description="这里只保留资料库壳层，不展开材料列表、来源状态或贡献记录。",
-        en_description="Only the library shell is present here; material lists and provenance details are deferred.",
+        zh_description="资料库是独立视图，显示来源材料、处理状态、贡献记录和紧凑 provenance 摘要，但不展开深 provenance graph。",
+        en_description="The library is an independent view that shows source materials, processing state, contribution records, and a compact provenance summary without opening a deep graph.",
     ),
     "path": WorkspaceViewCopy(
         zh_title="学习路径",
         en_title="Learning Path",
         zh_kicker="独立视图 / Independent view",
         en_kicker="Independent view / 独立视图",
-        zh_description="这里只保留路径壳层，不展开阶段节点、检查点或补救内容。",
-        en_description="Only the path shell is present here; stage nodes and checkpoint details come later.",
+        zh_description="学习路径是独立视图，显示五阶段路径、当前阶段、检查点、复习、补救和返回对话的入口。",
+        en_description="The learning path is an independent view that shows the five-stage path, the current stage, checkpoint, review, remediation, and entry points back to conversation.",
     ),
     "history": WorkspaceViewCopy(
         zh_title="历史",
@@ -249,6 +504,352 @@ def _render_summary_card(card: WorkspaceSummaryCard, lang: str) -> str:
     """
 
 
+def _render_path_stage_card(card: WorkspacePathStageCard, lang: str) -> str:
+    current_stage_label = "Current stage" if lang == "en" else "当前阶段"
+    completed_label = "Completed" if lang == "en" else "已完成"
+    upcoming_label = "Upcoming" if lang == "en" else "待进入"
+    status_label = {
+        "current": current_stage_label,
+        "completed": completed_label,
+        "upcoming": upcoming_label,
+    }.get(card.stage_status, card.stage_status)
+    action_label = "Continue conversation" if lang == "en" else "继续对话"
+    checkpoint_label = "Checkpoint" if lang == "en" else "检查点"
+    review_label = "Review" if lang == "en" else "复习"
+    remediation_label = "Remediation" if lang == "en" else "补救"
+    rollback_label = "Rollback order" if lang == "en" else "回退顺序"
+    remediation_note = (
+        "Remediation happens before rollback."
+        if lang == "en"
+        else "补救先于回退。"
+    )
+    stage_note = (
+        "This node is read-only and only points back to the conversation surface."
+        if lang == "en"
+        else "该节点只读，只返回对话表面。"
+    )
+    remediation_steps = " → ".join(card.remediation_steps)
+    return f"""
+      <article class="path-node {'is-current' if card.stage_status == 'current' else ''}" data-stage-name="{escape(card.stage_name)}" aria-current="{'step' if card.stage_status == 'current' else 'false'}">
+        <div class="path-node-head">
+          <div>
+            <p class="card-kicker">{escape(f"{card.order}. {card.stage_label}")}</p>
+            <h3>{escape(card.stage_name)}</h3>
+          </div>
+          <span class="path-node-badge">{escape(status_label)}</span>
+        </div>
+        <p class="path-node-objective">{escape(card.objective)}</p>
+        <div class="path-node-grid">
+          <div class="path-node-field">
+            <span>{escape(checkpoint_label)}</span>
+            <strong>{escape(card.checkpoint_id)}</strong>
+            <small>{escape(card.checkpoint_status)}</small>
+            <small>{escape(card.checkpoint_action)}</small>
+          </div>
+          <div class="path-node-field">
+            <span>{escape(review_label)}</span>
+            <strong>{escape(card.review_probe_id)}</strong>
+            <small>{escape(card.review_status)}</small>
+          </div>
+          <div class="path-node-field">
+            <span>{escape(remediation_label)}</span>
+            <strong>{escape(card.remediation_status)}</strong>
+            <small>{escape(remediation_note)}</small>
+            <small>{escape(remediation_steps)}</small>
+          </div>
+        </div>
+        <div class="path-node-foot">
+          <div class="path-node-order">
+            <span>{escape(rollback_label)}</span>
+            <strong>{escape(card.rollback_order)}</strong>
+            <small>{escape("Remediation required before rollback" if card.remediation_before_rollback else "Rollback can proceed")}</small>
+          </div>
+          <a class="path-node-action" href="{escape(card.continue_link + '&lang=' + lang + '#composer')}" data-action="continue-conversation">{escape(action_label)}</a>
+        </div>
+        <p class="path-node-note">{escape(stage_note)}</p>
+      </article>
+    """
+
+
+def _render_path_version_item(version_entry: WorkspacePathVersionCard) -> str:
+    return f"""
+      <article class="path-version-card">
+        <div class="path-version-head">
+          <strong>{escape(version_entry.version_id)}</strong>
+          <span class="path-version-badge">{escape(version_entry.status)}</span>
+        </div>
+        <p>{escape(version_entry.target_label)}</p>
+      </article>
+    """
+
+
+def _render_learning_path_view(path: WorkspacePathSnapshot, lang: str) -> str:
+    lifecycle_label = "Curriculum lifecycle state" if lang == "en" else "课程生命周期状态"
+    version_label = "Version history" if lang == "en" else "版本历史"
+    path_label = "Five-stage path" if lang == "en" else "五阶段路径"
+    version_history_note = (
+        "Curriculum lifecycle state stays separate from version history."
+        if lang == "en"
+        else "课程生命周期状态与版本历史分开显示。"
+    )
+    path_note = (
+        "The path is read-only. It reads the runtime snapshot and routes the learner back into conversation."
+        if lang == "en"
+        else "路径页只读。它读取 runtime 快照，并把学习者带回对话。"
+    )
+    summary_cards = f"""
+      <section class="path-summary">
+        <article class="path-summary-card">
+          <span>{escape(lifecycle_label)}</span>
+          <strong>{escape(path.lifecycle_state)}</strong>
+          <p>{escape(version_history_note)}</p>
+        </article>
+        <article class="path-summary-card">
+          <span>{escape("Current stage" if lang == "en" else "当前阶段")}</span>
+          <strong>{escape(path.current_stage)}</strong>
+          <p>{escape(path.curriculum_progression)}</p>
+        </article>
+        <article class="path-summary-card">
+          <span>{escape("Checkpoint state" if lang == "en" else "检查点状态")}</span>
+          <strong>{escape(path.checkpoint_state)}</strong>
+          <p>{escape("Checkpoint failure routes to remediation before rollback." if lang == "en" else "检查点失败先进入补救，再考虑回退。")}</p>
+        </article>
+        <article class="path-summary-card">
+          <span>{escape("Review state" if lang == "en" else "复习状态")}</span>
+          <strong>{escape(path.review_state)}</strong>
+          <p>{escape(path.remediation_state)}</p>
+        </article>
+      </section>
+    """
+    stages = "".join(_render_path_stage_card(card, lang) for card in path.stages)
+    versions = "".join(_render_path_version_item(version) for version in path.version_history)
+    return f"""
+      <div class="path-layout">
+        <section class="path-hero">
+          <div>
+            <p class="kicker">{escape(path_label)}</p>
+            <h3>{escape("Learning path overview" if lang == "en" else "学习路径总览")}</h3>
+            <p class="hero-copy">{escape(path_note)}</p>
+          </div>
+          <div class="hero-stats">
+            <article class="hero-stat">
+              <span>{escape("Curriculum ID" if lang == "en" else "课程 ID")}</span>
+              <strong>{escape(path.curriculum_id)}</strong>
+            </article>
+            <article class="hero-stat">
+              <span>{escape("Remediation before rollback" if lang == "en" else "回退前补救")}</span>
+              <strong>{escape("Enabled" if path.stages[0].remediation_before_rollback else "Disabled")}</strong>
+              <p>{escape("Rollback stays locked until remediation succeeds." if lang == "en" else "补救成功前，回退保持锁定。")}</p>
+            </article>
+          </div>
+        </section>
+        {summary_cards}
+        <section class="path-section">
+          <div class="section-head">
+            <p class="kicker">{escape(path_label)}</p>
+            <span class="section-chip">{escape("Current stage clearly highlighted" if lang == "en" else "当前阶段高亮显示")}</span>
+          </div>
+          <div class="path-board">
+            {stages}
+          </div>
+        </section>
+        <section class="path-section">
+          <div class="section-head">
+            <p class="kicker">{escape(version_label)}</p>
+            <span class="section-chip">{escape("Separate from lifecycle" if lang == "en" else "与生命周期分开")}</span>
+          </div>
+          <div class="path-version-grid">
+            {versions}
+          </div>
+        </section>
+      </div>
+    """
+
+
+def _render_support_type_chips(lang: str, supported_source_types: tuple[str, ...]) -> str:
+    labels = {
+        "pdf": "PDF",
+        "image": "image",
+        "scan": "scan",
+        "url": "URL",
+    }
+    chips = "".join(
+        f'<span class="type-chip">{escape(labels.get(source_type, source_type))}</span>'
+        for source_type in supported_source_types
+    )
+    return f'<div class="type-chip-list" aria-label="{escape("Supported source types" if lang == "en" else "支持来源类型")}">{chips}</div>'
+
+
+def _display_source_type(source_type: str) -> str:
+    return {
+        "pdf": "PDF",
+        "image": "image",
+        "scan": "scan",
+        "url": "URL",
+    }.get(source_type, source_type)
+
+
+def _render_material_source_card(card: MaterialsSourceCard, lang: str) -> str:
+    source_label = "Source material" if lang == "en" else "来源材料"
+    source_type_label = "Source type" if lang == "en" else "来源类型"
+    ingest_label = "Ingest status" if lang == "en" else "接入状态"
+    origin_label = "Origin URI" if lang == "en" else "来源 URI"
+    auth_label = "Authorization scope" if lang == "en" else "授权范围"
+    processing_label = "Processing state" if lang == "en" else "处理状态"
+    provenance_label = "Provenance summary" if lang == "en" else "Provenance 摘要"
+    contribution_label = "Contribution records" if lang == "en" else "贡献记录"
+    processing_steps = "".join(
+        f"""
+          <div class="pipeline-step {escape(step.state)}">
+            <span>{escape(step.label)}</span>
+            <strong>{escape(step.value)}</strong>
+          </div>
+        """
+        for step in card.processing_steps
+    )
+    authorization_scope = "".join(f'<span class="scope-chip">{escape(scope)}</span>' for scope in card.authorization_scope)
+    contribution_ids = "".join(
+        f'<span class="mini-chip">{escape(contribution_id)}</span>' for contribution_id in card.contribution_ids
+    ) or f'<span class="empty-chip">{escape("No contribution records" if lang == "en" else "暂无贡献记录")}</span>'
+    return f"""
+      <article class="material-card" data-source-id="{escape(card.source_material_id)}">
+        <div class="material-card-head">
+          <div>
+            <p class="card-kicker">{escape(source_label)}</p>
+            <h3>{escape(card.source_material_id)}</h3>
+          </div>
+          <div class="card-badges">
+            <span class="card-badge">{escape(_display_source_type(card.source_type))}</span>
+            <span class="card-badge">{escape(card.ingest_status)}</span>
+          </div>
+        </div>
+        <div class="material-fields">
+          <div class="material-field">
+            <span>{escape(source_type_label)}</span>
+            <strong>{escape(_display_source_type(card.source_type))}</strong>
+          </div>
+          <div class="material-field">
+            <span>{escape(ingest_label)}</span>
+            <strong>{escape(card.ingest_status)}</strong>
+          </div>
+          <div class="material-field material-field-wide">
+            <span>{escape(origin_label)}</span>
+            <strong>{escape(card.origin_uri)}</strong>
+          </div>
+          <div class="material-field material-field-wide">
+            <span>{escape(auth_label)}</span>
+            <div class="chip-row">{authorization_scope}</div>
+          </div>
+        </div>
+        <div class="material-section">
+          <div class="section-label">{escape(processing_label)}</div>
+          <div class="pipeline">{processing_steps}</div>
+          <p class="section-note">{escape(card.summary_note)}</p>
+        </div>
+        <div class="material-section">
+          <div class="section-label">{escape(provenance_label)}</div>
+          <div class="provenance-strip">
+            <span class="metric-pill">{escape("Confidence " + card.confidence)}</span>
+            <span class="metric-pill">{escape("Detach " + card.detach_state)}</span>
+            <span class="metric-pill">{escape("Recompute " + card.recompute_state)}</span>
+          </div>
+          <div class="material-mini-list" aria-label="{escape(contribution_label)}">
+            {contribution_ids}
+          </div>
+        </div>
+      </article>
+    """
+
+
+def _render_material_contribution_record(card: MaterialsContributionCard, lang: str) -> str:
+    detached_label = "detached" if lang == "en" else "已分离"
+    recompute_label = "recompute pending" if lang == "en" else "待重算"
+    return f"""
+      <article class="contribution-card" data-contribution-id="{escape(card.contribution_id)}">
+        <div class="contribution-head">
+          <strong>{escape(card.contribution_id)}</strong>
+          <div class="card-badges">
+            <span class="card-badge">{escape(card.plugin_id)}</span>
+            <span class="card-badge">{escape(card.version)}</span>
+          </div>
+        </div>
+        <div class="contribution-lines">
+          <span>{escape(card.source_material_id)}</span>
+          <span>{escape("Confidence " + card.confidence)}</span>
+          <span>{escape("Detach " + card.detach_state)}</span>
+        </div>
+        <div class="contribution-lines muted">
+          <span>{escape("Lineage: " + " -> ".join(card.transformation_lineage))}</span>
+          <span>{escape("Derived: " + ", ".join(card.derived_entry_ids))}</span>
+          <span>{escape("State: " + (detached_label if card.detach_state == "detached" else recompute_label if card.detach_state == "recompute_pending" else ("attached" if lang == "en" else "已接入")))}</span>
+        </div>
+        <p class="section-note">{escape(card.provenance_note)}</p>
+      </article>
+    """
+
+
+def _render_materials_view(materials: MaterialsLibrarySnapshot, lang: str) -> str:
+    source_cards = "".join(_render_material_source_card(card, lang) for card in materials.source_materials)
+    contribution_cards = "".join(
+        _render_material_contribution_record(card, lang) for card in materials.contribution_records
+    )
+    summary = materials.provenance_summary
+    summary_label = "Compact provenance summary" if lang == "en" else "紧凑 provenance 摘要"
+    supported_label = "Supported source types" if lang == "en" else "支持来源类型"
+    provenance_note = (
+        "Read-only runtime snapshot; no deep graph or canonical truth decision lives here."
+        if lang == "en"
+        else "只读 runtime 快照；这里不展示深 provenance graph，也不做 canonical truth 判断。"
+    )
+    return f"""
+      <div class="materials-layout">
+        <section class="materials-hero">
+          <div>
+            <p class="kicker">{escape(summary_label)}</p>
+            <h3>{escape("Source material library" if lang == "en" else "资料库概览")}</h3>
+            <p class="hero-copy">{escape(provenance_note)}</p>
+          </div>
+          <div class="hero-stats">
+            <article class="hero-stat">
+              <span>{escape(supported_label)}</span>
+              {_render_support_type_chips(lang, summary.supported_source_types)}
+            </article>
+            <article class="hero-stat">
+              <span>{escape("Material / contribution counts" if lang == "en" else "材料 / 贡献数量")}</span>
+              <strong>{escape(f"{summary.source_material_count} materials · {summary.contribution_count} contributions")}</strong>
+            </article>
+            <article class="hero-stat">
+              <span>{escape("Provenance state" if lang == "en" else "Provenance 状态")}</span>
+              <strong>{escape(f"Attached {summary.attached_count} · Detached {summary.detached_count} · Recompute {summary.recompute_pending_count}")}</strong>
+              <p>{escape(f"Confidence {summary.average_confidence} ({summary.confidence_range})")}</p>
+              <p>{escape(f"Latest operation: {summary.latest_operation} · Updated {summary.updated_at}")}</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="materials-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Source material list" if lang == "en" else "来源材料列表")}</p>
+            <span class="section-chip">{escape("Raw -> Draft -> Canonical")}</span>
+          </div>
+          <div class="materials-grid">
+            {source_cards}
+          </div>
+        </section>
+
+        <section class="materials-section">
+          <div class="section-head">
+            <p class="kicker">{escape("Contribution records" if lang == "en" else "贡献记录")}</p>
+            <span class="section-chip">{escape("Compact list")}</span>
+          </div>
+          <div class="contribution-grid">
+            {contribution_cards}
+          </div>
+        </section>
+      </div>
+    """
+
+
 def _render_top_actions(lang: str) -> str:
     import_label, _ = _label_pair(lang, "导入", "Import")
     export_primary, _ = _label_pair(lang, "导出", "Export")
@@ -304,6 +905,12 @@ def _render_view_panel(view: str, lang: str, snapshot: WorkspaceShellSnapshot) -
             </aside>
           </div>
         """
+    elif view == "materials":
+        note = "只读资料库 / Read-only materials library" if lang == "zh" else "Read-only materials library / 只读资料库"
+        cards = _render_materials_view(snapshot.materials, lang)
+    elif view == "path":
+        note = "只读学习路径 / Read-only learning path" if lang == "zh" else "Read-only learning path / 只读学习路径"
+        cards = _render_learning_path_view(snapshot.path, lang)
     else:
         note = "页面壳层 / Page shell" if lang == "zh" else "Page shell / 页面壳层"
         scope_text = _label_pair(lang, "这一页仅保留视图壳层，详细内容留给后续 issue。", "This page only keeps the view shell; details are deferred to later issues.")[0]
@@ -678,6 +1285,497 @@ def render_workspace_shell_html(
         gap: 14px;
       }}
 
+      .materials-layout {{
+        display: grid;
+        gap: 18px;
+      }}
+
+      .materials-hero {{
+        display: grid;
+        gap: 16px;
+        padding: 22px;
+        border-radius: 24px;
+        border: 1px solid rgba(15, 118, 110, 0.16);
+        background:
+          linear-gradient(180deg, rgba(15, 118, 110, 0.08), rgba(255, 255, 255, 0.72)),
+          radial-gradient(circle at top right, rgba(180, 83, 9, 0.08), transparent 28%);
+      }}
+
+      .materials-hero h3 {{
+        margin: 0;
+        font-size: clamp(26px, 3vw, 38px);
+        letter-spacing: -0.04em;
+      }}
+
+      .hero-copy {{
+        margin: 10px 0 0;
+        max-width: 80ch;
+        color: var(--muted);
+        line-height: 1.6;
+      }}
+
+      .hero-stats {{
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }}
+
+      .hero-stat {{
+        display: grid;
+        gap: 10px;
+        padding: 16px;
+        border-radius: 18px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.7);
+      }}
+
+      .hero-stat span {{
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 650;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }}
+
+      .hero-stat strong {{
+        font-size: 16px;
+        line-height: 1.4;
+      }}
+
+      .hero-stat p {{
+        margin: 0;
+        color: var(--muted);
+        line-height: 1.5;
+      }}
+
+      .type-chip-list,
+      .chip-row,
+      .material-mini-list,
+      .provenance-strip,
+      .card-badges {{
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }}
+
+      .type-chip,
+      .scope-chip,
+      .mini-chip,
+      .metric-pill,
+      .section-chip,
+      .card-badge,
+      .empty-chip {{
+        display: inline-flex;
+        align-items: center;
+        padding: 7px 10px;
+        border-radius: 999px;
+        background: rgba(15, 118, 110, 0.10);
+        border: 1px solid rgba(15, 118, 110, 0.16);
+        color: #134e4a;
+        font-size: 12px;
+        line-height: 1;
+      }}
+
+      .empty-chip {{
+        background: rgba(31, 41, 55, 0.05);
+        border-color: rgba(31, 41, 55, 0.10);
+        color: var(--muted);
+      }}
+
+      .section-chip,
+      .card-badge {{
+        background: rgba(31, 41, 55, 0.05);
+        border-color: rgba(31, 41, 55, 0.10);
+        color: var(--muted);
+      }}
+
+      .materials-section {{
+        display: grid;
+        gap: 14px;
+      }}
+
+      .path-layout {{
+        display: grid;
+        gap: 18px;
+      }}
+
+      .path-hero {{
+        display: grid;
+        gap: 16px;
+        padding: 22px;
+        border-radius: 24px;
+        border: 1px solid rgba(15, 118, 110, 0.16);
+        background:
+          linear-gradient(180deg, rgba(15, 118, 110, 0.08), rgba(255, 255, 255, 0.74)),
+          radial-gradient(circle at top right, rgba(180, 83, 9, 0.08), transparent 28%);
+      }}
+
+      .path-hero h3 {{
+        margin: 0;
+        font-size: clamp(26px, 3vw, 38px);
+        letter-spacing: -0.04em;
+      }}
+
+      .path-summary {{
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+      }}
+
+      .path-summary-card {{
+        display: grid;
+        gap: 10px;
+        padding: 16px;
+        border-radius: 18px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.74);
+      }}
+
+      .path-summary-card span {{
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 650;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }}
+
+      .path-summary-card strong {{
+        font-size: 16px;
+        line-height: 1.4;
+      }}
+
+      .path-summary-card p {{
+        margin: 0;
+        color: var(--muted);
+        line-height: 1.5;
+      }}
+
+      .path-section {{
+        display: grid;
+        gap: 14px;
+      }}
+
+      .path-board {{
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 14px;
+      }}
+
+      .path-node {{
+        display: grid;
+        gap: 14px;
+        padding: 18px;
+        border-radius: 22px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.76);
+      }}
+
+      .path-node.is-current {{
+        border-color: rgba(15, 118, 110, 0.36);
+        background:
+          linear-gradient(180deg, rgba(15, 118, 110, 0.10), rgba(255, 255, 255, 0.86)),
+          rgba(255, 255, 255, 0.88);
+        box-shadow: 0 18px 36px rgba(15, 118, 110, 0.12);
+        transform: translateY(-1px);
+      }}
+
+      .path-node-head {{
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: start;
+      }}
+
+      .path-node h3 {{
+        margin: 0;
+        font-size: 20px;
+        letter-spacing: -0.03em;
+      }}
+
+      .path-node-badge {{
+        display: inline-flex;
+        align-items: center;
+        padding: 7px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(15, 118, 110, 0.18);
+        background: rgba(15, 118, 110, 0.10);
+        color: #134e4a;
+        font-size: 12px;
+        font-weight: 650;
+        white-space: nowrap;
+      }}
+
+      .path-node-objective {{
+        margin: 0;
+        color: var(--muted);
+        line-height: 1.6;
+      }}
+
+      .path-node-grid {{
+        display: grid;
+        gap: 10px;
+      }}
+
+      .path-node-field {{
+        display: grid;
+        gap: 5px;
+        padding: 12px;
+        border-radius: 16px;
+        background: rgba(31, 41, 55, 0.04);
+      }}
+
+      .path-node-field span {{
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 650;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }}
+
+      .path-node-field strong {{
+        font-size: 14px;
+        line-height: 1.45;
+        word-break: break-word;
+      }}
+
+      .path-node-field small {{
+        color: var(--muted);
+        line-height: 1.45;
+      }}
+
+      .path-node-foot {{
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: end;
+      }}
+
+      .path-node-order {{
+        display: grid;
+        gap: 5px;
+      }}
+
+      .path-node-order span {{
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 650;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }}
+
+      .path-node-order strong {{
+        font-size: 14px;
+      }}
+
+      .path-node-order small,
+      .path-node-note {{
+        color: var(--muted);
+        line-height: 1.5;
+      }}
+
+      .path-node-action {{
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 10px 14px;
+        border-radius: 999px;
+        border: 1px solid rgba(15, 118, 110, 0.20);
+        background: rgba(15, 118, 110, 0.10);
+        color: #0f766e;
+        font-weight: 650;
+        white-space: nowrap;
+      }}
+
+      .path-version-grid {{
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }}
+
+      .path-version-card {{
+        display: grid;
+        gap: 8px;
+        padding: 16px;
+        border-radius: 18px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.72);
+      }}
+
+      .path-version-head {{
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+        align-items: start;
+      }}
+
+      .path-version-card p {{
+        margin: 0;
+        color: var(--muted);
+        line-height: 1.5;
+      }}
+
+      .path-version-badge {{
+        display: inline-flex;
+        align-items: center;
+        padding: 7px 10px;
+        border-radius: 999px;
+        background: rgba(31, 41, 55, 0.05);
+        border: 1px solid rgba(31, 41, 55, 0.10);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1;
+        white-space: nowrap;
+      }}
+
+      .section-head {{
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+      }}
+
+      .material-card,
+      .contribution-card {{
+        display: grid;
+        gap: 14px;
+        padding: 18px;
+        border-radius: 22px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.74);
+      }}
+
+      .materials-grid {{
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+      }}
+
+      .contribution-grid {{
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+      }}
+
+      .material-card-head,
+      .contribution-head {{
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: start;
+      }}
+
+      .material-card h3 {{
+        margin: 0;
+        font-size: 22px;
+        letter-spacing: -0.03em;
+      }}
+
+      .card-kicker {{
+        margin: 0 0 6px;
+        color: var(--muted);
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+      }}
+
+      .card-badges {{
+        justify-content: flex-end;
+      }}
+
+      .material-fields {{
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }}
+
+      .material-field {{
+        display: grid;
+        gap: 6px;
+      }}
+
+      .material-field-wide {{
+        grid-column: 1 / -1;
+      }}
+
+      .material-field span,
+      .section-label,
+      .contribution-lines.muted {{
+        color: var(--muted);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+      }}
+
+      .material-field strong {{
+        font-size: 14px;
+        line-height: 1.55;
+        word-break: break-word;
+      }}
+
+      .material-section {{
+        display: grid;
+        gap: 10px;
+      }}
+
+      .section-label {{
+        text-transform: uppercase;
+      }}
+
+      .pipeline {{
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }}
+
+      .pipeline-step {{
+        display: grid;
+        gap: 6px;
+        padding: 12px;
+        border-radius: 16px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.76);
+      }}
+
+      .pipeline-step.complete {{
+        border-color: rgba(15, 118, 110, 0.22);
+      }}
+
+      .pipeline-step.active {{
+        border-color: rgba(180, 83, 9, 0.22);
+      }}
+
+      .pipeline-step.guarded {{
+        border-style: dashed;
+      }}
+
+      .pipeline-step span {{
+        color: var(--muted);
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+      }}
+
+      .pipeline-step strong {{
+        line-height: 1.5;
+      }}
+
+      .section-note {{
+        margin: 0;
+        color: var(--muted);
+        line-height: 1.55;
+      }}
+
+      .contribution-head strong {{
+        font-size: 18px;
+      }}
+
+      .contribution-lines {{
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        line-height: 1.5;
+      }}
+
       .home-layout {{
         display: grid;
         grid-template-columns: minmax(0, 1.8fr) minmax(320px, 1fr);
@@ -867,8 +1965,25 @@ def render_workspace_shell_html(
           grid-template-columns: 1fr;
         }}
 
+        .hero-stats,
+        .materials-grid,
+        .contribution-grid,
+        .material-fields,
+        .path-summary,
+        .path-board,
+        .path-version-grid,
+        .pipeline {{
+          grid-template-columns: 1fr;
+        }}
+
         .home-layout {{
           grid-template-columns: 1fr;
+        }}
+
+        .path-node-foot,
+        .path-node-head {{
+          align-items: start;
+          flex-direction: column;
         }}
 
         .chat-bubble {{
@@ -894,6 +2009,12 @@ def render_workspace_shell_html(
 
         .top-actions {{
           justify-content: flex-start;
+        }}
+
+        .material-card-head,
+        .contribution-head,
+        .section-head {{
+          align-items: start;
         }}
       }}
     </style>
