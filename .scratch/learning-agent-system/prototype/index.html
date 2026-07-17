@@ -1,0 +1,959 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Learning Agent Prototype</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1020;
+        --bg-2: #101933;
+        --panel: rgba(17, 24, 39, 0.82);
+        --panel-2: rgba(28, 39, 64, 0.9);
+        --line: rgba(148, 163, 184, 0.2);
+        --line-strong: rgba(148, 163, 184, 0.35);
+        --text: #e5eefb;
+        --muted: #92a4c7;
+        --accent: #7dd3fc;
+        --accent-2: #f9a8d4;
+        --good: #86efac;
+        --warn: #fde68a;
+        --bad: #fca5a5;
+        --shadow: 0 30px 60px rgba(0, 0, 0, 0.35);
+        --radius: 20px;
+        --radius-sm: 14px;
+        --mono: "SFMono-Regular", ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, monospace;
+        --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: var(--sans);
+        color: var(--text);
+        background:
+          radial-gradient(circle at top left, rgba(125, 211, 252, 0.12), transparent 30%),
+          radial-gradient(circle at top right, rgba(249, 168, 212, 0.12), transparent 28%),
+          linear-gradient(180deg, #050816 0%, var(--bg) 100%);
+        min-height: 100vh;
+      }
+
+      .shell {
+        max-width: 1500px;
+        margin: 0 auto;
+        padding: 28px 24px 96px;
+      }
+
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1.5fr) minmax(320px, 0.8fr);
+        gap: 18px;
+        align-items: stretch;
+      }
+
+      .hero-main,
+      .hero-side,
+      .card,
+      .message,
+      .chip,
+      .bottom-bar {
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+      }
+
+      .hero-main,
+      .hero-side,
+      .card,
+      .bottom-bar {
+        background: linear-gradient(180deg, rgba(15, 23, 42, 0.94), rgba(9, 14, 27, 0.92));
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow);
+      }
+
+      .hero-main {
+        border-radius: 28px;
+        padding: 26px;
+      }
+
+      .hero-side {
+        border-radius: 28px;
+        padding: 22px;
+      }
+
+      h1 {
+        margin: 0 0 8px;
+        font-size: clamp(30px, 4vw, 46px);
+        line-height: 1.02;
+        letter-spacing: -0.04em;
+      }
+
+      .lede {
+        margin: 0;
+        color: var(--muted);
+        max-width: 72ch;
+        line-height: 1.6;
+      }
+
+      .meta-row,
+      .controls,
+      .status-grid,
+      .grid,
+      .view-switch {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .meta-row {
+        margin-top: 18px;
+      }
+
+      .chip,
+      .seg {
+        border: 1px solid var(--line);
+        color: var(--text);
+        background: rgba(15, 23, 42, 0.78);
+        border-radius: 999px;
+      }
+
+      .chip {
+        padding: 9px 12px;
+        font-size: 13px;
+      }
+
+      .chip strong {
+        color: var(--accent);
+      }
+
+      .stage-label {
+        margin-top: 18px;
+        padding: 12px 14px;
+        border-radius: 16px;
+        background: rgba(125, 211, 252, 0.08);
+        border: 1px solid rgba(125, 211, 252, 0.2);
+        color: #d9f3ff;
+        line-height: 1.5;
+      }
+
+      .control-panel {
+        display: grid;
+        gap: 12px;
+      }
+
+      label {
+        display: block;
+        margin-bottom: 6px;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.12em;
+        color: var(--muted);
+      }
+
+      select,
+      button {
+        font: inherit;
+      }
+
+      select {
+        width: 100%;
+        color: var(--text);
+        background: rgba(15, 23, 42, 0.9);
+        border: 1px solid var(--line-strong);
+        border-radius: 14px;
+        padding: 12px 14px;
+        outline: none;
+      }
+
+      select:focus {
+        border-color: rgba(125, 211, 252, 0.65);
+        box-shadow: 0 0 0 3px rgba(125, 211, 252, 0.12);
+      }
+
+      .seg,
+      .btn {
+        padding: 10px 14px;
+        cursor: pointer;
+        transition: transform 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+      }
+
+      .btn {
+        border: 1px solid var(--line);
+        background: rgba(15, 23, 42, 0.88);
+        color: var(--text);
+        border-radius: 14px;
+      }
+
+      .btn:hover,
+      .seg:hover {
+        transform: translateY(-1px);
+        border-color: rgba(125, 211, 252, 0.55);
+      }
+
+      .btn.primary {
+        background: linear-gradient(135deg, rgba(125, 211, 252, 0.18), rgba(249, 168, 212, 0.16));
+        border-color: rgba(125, 211, 252, 0.45);
+      }
+
+      .btn.active,
+      .seg.active {
+        background: linear-gradient(135deg, rgba(125, 211, 252, 0.24), rgba(249, 168, 212, 0.2));
+        border-color: rgba(125, 211, 252, 0.65);
+      }
+
+      .workspace {
+        display: grid;
+        grid-template-columns: 1.4fr 0.9fr 0.9fr;
+        gap: 18px;
+        margin-top: 18px;
+        align-items: start;
+      }
+
+      .card {
+        border-radius: 24px;
+        padding: 18px;
+      }
+
+      .card h2 {
+        margin: 0 0 12px;
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+
+      .stream {
+        display: grid;
+        gap: 12px;
+      }
+
+      .message {
+        border-radius: 18px;
+        border: 1px solid var(--line);
+        padding: 14px 15px;
+        line-height: 1.6;
+      }
+
+      .message.system {
+        background: rgba(56, 189, 248, 0.08);
+        border-color: rgba(56, 189, 248, 0.18);
+      }
+
+      .message.user {
+        background: rgba(167, 139, 250, 0.08);
+        border-color: rgba(167, 139, 250, 0.18);
+      }
+
+      .message.agent {
+        background: rgba(34, 197, 94, 0.08);
+        border-color: rgba(34, 197, 94, 0.18);
+      }
+
+      .message .role {
+        display: inline-block;
+        margin-bottom: 8px;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.14em;
+        color: var(--muted);
+      }
+
+      .panel-grid {
+        display: grid;
+        gap: 10px;
+      }
+
+      .field {
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 12px 13px;
+      }
+
+      .field .k {
+        display: block;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.12em;
+        color: var(--muted);
+        margin-bottom: 6px;
+      }
+
+      .field .v {
+        font-size: 14px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+      }
+
+      pre {
+        margin: 0;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-family: var(--mono);
+        font-size: 12px;
+        line-height: 1.55;
+        color: #d7e6ff;
+      }
+
+      .timeline {
+        display: grid;
+        gap: 12px;
+      }
+
+      .step {
+        display: grid;
+        grid-template-columns: 20px 1fr;
+        gap: 12px;
+        align-items: start;
+      }
+
+      .dot {
+        width: 14px;
+        height: 14px;
+        border-radius: 999px;
+        margin-top: 7px;
+        background: rgba(148, 163, 184, 0.35);
+        box-shadow: 0 0 0 6px rgba(148, 163, 184, 0.08);
+      }
+
+      .step.active .dot {
+        background: linear-gradient(135deg, var(--accent), var(--accent-2));
+        box-shadow: 0 0 0 6px rgba(125, 211, 252, 0.14);
+      }
+
+      .step-card {
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        padding: 12px 13px;
+      }
+
+      .step-card .title {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: baseline;
+        margin-bottom: 6px;
+      }
+
+      .step-card strong {
+        font-size: 14px;
+      }
+
+      .step-card small {
+        color: var(--muted);
+      }
+
+      .bottom-bar {
+        position: fixed;
+        left: 50%;
+        bottom: 18px;
+        transform: translateX(-50%);
+        width: min(980px, calc(100vw - 22px));
+        border-radius: 22px;
+        padding: 12px;
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        align-items: center;
+        z-index: 40;
+      }
+
+      .bar-group {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .tiny {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .hint {
+        color: var(--warn);
+      }
+
+      .good {
+        color: var(--good);
+      }
+
+      .bad {
+        color: var(--bad);
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      @media (max-width: 1180px) {
+        .hero,
+        .workspace {
+          grid-template-columns: 1fr;
+        }
+
+        .bottom-bar {
+          width: calc(100vw - 16px);
+          bottom: 8px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <section class="hero">
+        <div class="hero-main">
+          <h1>Learning Agent Interaction Prototype</h1>
+          <p class="lede">
+            Throwaway prototype for prompt shapes, UI presentation, exact no-source fallback order, target clarification,
+            baseline profile collection, and lightweight review probes. This page intentionally simulates the state machine
+            rather than implementing production learning logic.
+          </p>
+          <div class="meta-row">
+            <span class="chip"><strong>Purpose</strong> interaction validation</span>
+            <span class="chip"><strong>Mode</strong> disposable demo</span>
+            <span class="chip"><strong>Focus</strong> prompt + flow + state visibility</span>
+          </div>
+          <div class="stage-label" id="stageLabel"></div>
+        </div>
+
+        <div class="hero-side">
+          <div class="control-panel">
+            <div>
+              <label for="scenarioSelect">Scenario</label>
+              <select id="scenarioSelect"></select>
+            </div>
+            <div>
+              <label for="speedSelect">Playback</label>
+              <select id="speedSelect">
+                <option value="manual">Manual step</option>
+                <option value="auto">Auto play</option>
+              </select>
+            </div>
+            <div class="controls">
+              <button class="btn primary" id="prevBtn">Prev</button>
+              <button class="btn primary" id="nextBtn">Next</button>
+              <button class="btn" id="resetBtn">Reset</button>
+            </div>
+            <div class="tiny">Use the floating bar to switch UI presentation. Query param: <code>?view=chat|panel|timeline</code>.</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="workspace" id="workspace">
+        <div class="card" id="conversationCard">
+          <h2>Conversation</h2>
+          <div class="stream" id="stream"></div>
+        </div>
+
+        <div class="card" id="stateCard">
+          <h2>State Inspector</h2>
+          <div class="panel-grid" id="stateFields"></div>
+        </div>
+
+        <div class="card" id="timelineCard">
+          <h2>Prompt / Flow Timeline</h2>
+          <div class="timeline" id="timeline"></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="bottom-bar">
+      <div class="bar-group" id="viewSwitch"></div>
+      <div class="tiny" id="viewNote"></div>
+    </div>
+
+    <script>
+      const scenarios = {
+        vague_target: {
+          title: "Vague target needs multi-turn clarification",
+          stage: "Target clarification",
+          note: "Stress test: can the agent ask up to five clarification rounds without sounding repetitive or overbearing?",
+          steps: [
+            {
+              title: "Open with a narrow, low-cost clarification question",
+              promptShape: "open_clarifier",
+              assistant: "I can help, but I need the learning outcome to be concrete. What do you want to be able to do at the end, and where will you use it?",
+              user: "I want to learn AI.",
+              state: {
+                phase: "clarify",
+                clarificationRound: 1,
+                targetStatus: "unclear",
+                targetDraft: "Learn AI",
+                sourceMode: "not_started",
+                baselineStatus: "blocked",
+                reviewStatus: "idle",
+                revisionMode: "none",
+                nextBestAction: "Ask a use-case anchored follow-up."
+              }
+            },
+            {
+              title: "Move from topic to use case",
+              promptShape: "use_case_probe",
+              assistant: "When you say AI, do you mean building applications, understanding the theory, or using AI tools in your current job?",
+              user: "Maybe building apps, but I also want to know the theory.",
+              state: {
+                phase: "clarify",
+                clarificationRound: 2,
+                targetStatus: "partially_clear",
+                targetDraft: "Learn AI for apps and theory",
+                sourceMode: "not_started",
+                baselineStatus: "blocked",
+                reviewStatus: "idle",
+                revisionMode: "none",
+                nextBestAction: "Split intent into one primary target and one secondary branch."
+              }
+            },
+            {
+              title: "Offer candidate targets after the intent stays broad",
+              promptShape: "candidate_recommendation",
+              assistant: "These seem like the most likely targets:\n1. Build practical AI apps with current tools\n2. Learn ML / LLM theory for product work\n3. Learn AI enough to evaluate vendors and workflows\nMy recommendation: #1, because it is the most executable and still leaves room to add theory later.",
+              user: "Let's start with practical AI apps.",
+              state: {
+                phase: "clarify",
+                clarificationRound: 3,
+                targetStatus: "stable",
+                targetDraft: "Build practical AI apps with current tools",
+                sourceMode: "not_started",
+                baselineStatus: "ready",
+                reviewStatus: "idle",
+                revisionMode: "none",
+                nextBestAction: "Proceed to baseline profile."
+              }
+            }
+          ]
+        },
+        no_source: {
+          title: "No source material fallback",
+          stage: "Fallback / intake",
+          note: "Stress test: does the fallback order feel explicit, short, and non-burdening when the user provides no materials?",
+          steps: [
+            {
+              title: "Acknowledge absence of materials and show fallback order",
+              promptShape: "fallback_order",
+              assistant: "I don't see uploaded source material. I'll fall back in this order: local knowledge base first, then curated materials, then internet search if needed. Which should I use as the starting point?",
+              user: "Use the local knowledge base.",
+              state: {
+                phase: "fallback",
+                targetStatus: "stable",
+                targetDraft: "Learn system design for my project",
+                sourceMode: "none_provided",
+                fallbackOrder: "local KB -> curated materials -> internet search",
+                baselineStatus: "ready",
+                reviewStatus: "idle",
+                revisionMode: "none",
+                nextBestAction: "Run baseline before planning."
+              }
+            },
+            {
+              title: "Confirm the path and surface what is not being done",
+              promptShape: "fallback_confirmation",
+              assistant: "I'll proceed with local knowledge only for now. If that is weak or incomplete, I will explicitly say so and ask whether to expand to curated materials or search.",
+              user: "Okay.",
+              state: {
+                phase: "fallback",
+                targetStatus: "stable",
+                sourceMode: "local_kb",
+                fallbackOrder: "local KB -> curated materials -> internet search",
+                baselineStatus: "ready",
+                reviewStatus: "idle",
+                revisionMode: "none",
+                nextBestAction: "Collect baseline with the target fixed."
+              }
+            }
+          ]
+        },
+        baseline: {
+          title: "Baseline profile after target is stable",
+          stage: "Baseline / diagnostic",
+          note: "Stress test: does baseline read like a diagnostic vector rather than a score, and is it still light enough to answer quickly?",
+          steps: [
+            {
+              title: "Ask a compact diagnostic question set",
+              promptShape: "baseline_vector",
+              assistant: "Quick baseline check: 1) How comfortable are you with the prerequisites? 2) What is one thing you can already do? 3) What still feels shaky? 4) How do you usually study when stuck?",
+              user: "I know the basics, can build simple scripts, but I get lost on architecture tradeoffs.",
+              state: {
+                phase: "baseline",
+                targetStatus: "stable",
+                baselineStatus: "collecting",
+                sourceMode: "local_kb",
+                diagnosticVector: "prereqs=medium, misconceptions=architecture tradeoffs, application=medium, fluency=low-medium, self-regulation=unknown",
+                reviewStatus: "idle",
+                revisionMode: "none",
+                nextBestAction: "Synthesize baseline profile and start the curriculum skeleton."
+              }
+            },
+            {
+              title: "Return the profile as a vector, not a score",
+              promptShape: "baseline_summary",
+              assistant: "Baseline summary: you have enough prerequisite fluency to start, but architecture tradeoffs need deliberate scaffolding. I'll keep the first stage practical and add targeted comparison exercises.",
+              user: "That sounds right.",
+              state: {
+                phase: "baseline",
+                targetStatus: "stable",
+                baselineStatus: "ready",
+                sourceMode: "local_kb",
+                diagnosticVector: "prereqs=medium, misconceptions=architecture tradeoffs, application=medium, fluency=low-medium, self-regulation=needs observation",
+                reviewStatus: "idle",
+                revisionMode: "none",
+                nextBestAction: "Generate curriculum with a rule-based skeleton."
+              }
+            }
+          ]
+        },
+        review_probe: {
+          title: "Review probe after a review session",
+          stage: "Review / probe",
+          note: "Stress test: does the system keep the probe lightweight, give feedback immediately, and move on without turning it into a full retest?",
+          steps: [
+            {
+              title: "Ask a lightweight probe",
+              promptShape: "review_probe",
+              assistant: "Quick check, answer in 1-2 sentences: what problem does this stage solve, and what signal tells you the plan is working?",
+              user: "It solves the gap between knowing concepts and applying them. The signal is whether I can explain the tradeoff and choose a next step without prompting.",
+              state: {
+                phase: "review",
+                targetStatus: "stable",
+                baselineStatus: "ready",
+                reviewStatus: "probing",
+                probeDifficulty: "low",
+                reviewProbeResult: "partial_pass",
+                revisionMode: "none",
+                nextBestAction: "Give feedback, then schedule one follow-up probe or remediation."
+              }
+            },
+            {
+              title: "Feedback and next step",
+              promptShape: "probe_feedback",
+              assistant: "Good: you identified the application signal. Missing: the feedback loop that tells you when to adjust the curriculum. Next step: one short contrast exercise, then we re-check once.",
+              user: "Understood.",
+              state: {
+                phase: "review",
+                targetStatus: "stable",
+                baselineStatus: "ready",
+                reviewStatus: "follow_up",
+                probeDifficulty: "low",
+                reviewProbeResult: "partial_pass",
+                nextBestAction: "Schedule a short follow-up instead of a full rebuild."
+              }
+            }
+          ]
+        },
+        target_change: {
+          title: "Target changes mid-flow",
+          stage: "Target revision",
+          note: "Stress test: does the system explicitly pause, classify the change, and preserve the old curriculum version instead of mutating it in place?",
+          steps: [
+            {
+              title: "Detect target drift and pause the current path",
+              promptShape: "revision_prompt",
+              assistant: "Your target changed from 'Build practical AI apps' to 'Learn system design for backend services'. I can handle this as refine, branch, or replace. Which one fits?",
+              user: "Replace it.",
+              state: {
+                phase: "revision",
+                targetStatus: "revising",
+                currentTarget: "Build practical AI apps with current tools",
+                incomingTarget: "Learn system design for backend services",
+                revisionMode: "replace",
+                curriculumVersion: "v2 preserved, v3 draft",
+                reviewStatus: "paused",
+                nextBestAction: "Create a new target version and keep old review items lower priority."
+              }
+            },
+            {
+              title: "Re-anchor the flow around the new target",
+              promptShape: "revision_reanchor",
+              assistant: "Under replace mode, I'll keep the old curriculum version for history, then restart clarification if the new target still needs narrowing.",
+              user: "Start over from the new target.",
+              state: {
+                phase: "clarify",
+                targetStatus: "clarifying",
+                currentTarget: "Learn system design for backend services",
+                incomingTarget: "Learn system design for backend services",
+                revisionMode: "replace",
+                curriculumVersion: "v3",
+                reviewStatus: "paused",
+                nextBestAction: "Clarify the new target before baseline."
+              }
+            }
+          ]
+        }
+      };
+
+      const viewNotes = {
+        chat: "Chat view emphasizes prompt shape and response rhythm.",
+        panel: "Panel view emphasizes state fields and prompt payloads.",
+        timeline: "Timeline view emphasizes phase order and transition clarity."
+      };
+
+      const viewOrder = ["chat", "panel", "timeline"];
+
+      const state = {
+        scenarioId: "vague_target",
+        view: "chat",
+        stepIndex: 0,
+        timer: null
+      };
+
+      const els = {
+        scenarioSelect: document.getElementById("scenarioSelect"),
+        speedSelect: document.getElementById("speedSelect"),
+        prevBtn: document.getElementById("prevBtn"),
+        nextBtn: document.getElementById("nextBtn"),
+        resetBtn: document.getElementById("resetBtn"),
+        stageLabel: document.getElementById("stageLabel"),
+        stream: document.getElementById("stream"),
+        stateFields: document.getElementById("stateFields"),
+        timeline: document.getElementById("timeline"),
+        viewSwitch: document.getElementById("viewSwitch"),
+        viewNote: document.getElementById("viewNote"),
+        workspace: document.getElementById("workspace"),
+        conversationCard: document.getElementById("conversationCard"),
+        stateCard: document.getElementById("stateCard"),
+        timelineCard: document.getElementById("timelineCard")
+      };
+
+      function queryParams() {
+        return new URLSearchParams(window.location.search);
+      }
+
+      function syncFromUrl() {
+        const params = queryParams();
+        const scenario = params.get("scenario");
+        const view = params.get("view");
+        if (scenario && scenarios[scenario]) state.scenarioId = scenario;
+        if (view && viewOrder.includes(view)) state.view = view;
+      }
+
+      function updateUrl() {
+        const params = new URLSearchParams();
+        params.set("scenario", state.scenarioId);
+        params.set("view", state.view);
+        history.replaceState({}, "", `${location.pathname}?${params.toString()}`);
+      }
+
+      function cloneScenarioSteps() {
+        return scenarios[state.scenarioId].steps.map((step) => ({
+          ...step,
+          state: { ...step.state }
+        }));
+      }
+
+      function getActiveScenario() {
+        return scenarios[state.scenarioId];
+      }
+
+      function getVisibleSteps() {
+        return cloneScenarioSteps().slice(0, state.stepIndex + 1);
+      }
+
+      function currentStep() {
+        return getActiveScenario().steps[state.stepIndex];
+      }
+
+      function renderScenarioSelect() {
+        els.scenarioSelect.innerHTML = Object.entries(scenarios)
+          .map(([id, scenario]) => `<option value="${id}">${scenario.title}</option>`)
+          .join("");
+        els.scenarioSelect.value = state.scenarioId;
+      }
+
+      function renderViewSwitch() {
+        els.viewSwitch.innerHTML = viewOrder
+          .map(
+            (view) =>
+              `<button class="seg ${state.view === view ? "active" : ""}" data-view="${view}">${view}</button>`
+          )
+          .join("");
+        els.viewNote.textContent = viewNotes[state.view];
+      }
+
+      function renderStageLabel() {
+        const scenario = getActiveScenario();
+        els.stageLabel.innerHTML = `
+          <strong>${scenario.stage}</strong> · ${scenario.note}
+        `;
+      }
+
+      function renderConversation() {
+        const steps = getVisibleSteps();
+        const messages = [];
+        for (const step of steps) {
+          messages.push({ role: "system", text: step.title, className: "system" });
+          messages.push({ role: "assistant", text: step.assistant, className: "agent" });
+          messages.push({ role: "user", text: step.user, className: "user" });
+        }
+
+        els.stream.innerHTML = messages
+          .map(
+            (message) => `
+              <div class="message ${message.className}">
+                <span class="role">${message.role}</span>
+                <div>${escapeHtml(message.text).replace(/\n/g, "<br>")}</div>
+              </div>
+            `
+          )
+          .join("");
+      }
+
+      function renderStateFields() {
+        const scenario = getActiveScenario();
+        const step = currentStep();
+        const stateObj = step.state;
+        const fields = [
+          ["Scenario", scenario.title],
+          ["Step", `${state.stepIndex + 1} / ${scenario.steps.length}`],
+          ["Prompt shape", step.promptShape],
+          ["Assistant prompt", step.assistant],
+          ["User response", step.user],
+          ["Current phase", stateObj.phase],
+          ["Target status", stateObj.targetStatus ?? "n/a"],
+          ["Target draft / current target", stateObj.targetDraft ?? stateObj.currentTarget ?? "n/a"],
+          ["Source mode", stateObj.sourceMode ?? "n/a"],
+          ["Baseline status", stateObj.baselineStatus ?? "n/a"],
+          ["Review status", stateObj.reviewStatus ?? "n/a"],
+          ["Revision mode", stateObj.revisionMode ?? "n/a"],
+          ["Next best action", stateObj.nextBestAction ?? "n/a"],
+          ["Additional state", JSON.stringify(stateObj, null, 2)]
+        ];
+
+        els.stateFields.innerHTML = fields
+          .map(
+            ([k, v]) => `
+              <div class="field">
+                <span class="k">${k}</span>
+                <div class="v"><pre>${escapeHtml(String(v))}</pre></div>
+              </div>
+            `
+          )
+          .join("");
+      }
+
+      function renderTimeline() {
+        const steps = getActiveScenario().steps;
+        els.timeline.innerHTML = steps
+          .map((step, index) => {
+            const active = index === state.stepIndex ? "active" : "";
+            return `
+              <div class="step ${active}">
+                <div class="dot"></div>
+                <div class="step-card">
+                  <div class="title">
+                    <strong>${escapeHtml(step.title)}</strong>
+                    <small>${escapeHtml(step.promptShape)}</small>
+                  </div>
+                  <div class="tiny">${escapeHtml(step.assistant)}</div>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+      }
+
+      function applyView() {
+        if (state.view === "panel") {
+          els.workspace.style.gridTemplateColumns = "1.05fr 1.05fr 0.9fr";
+        } else if (state.view === "timeline") {
+          els.workspace.style.gridTemplateColumns = "0.85fr 0.85fr 1.3fr";
+        } else {
+          els.workspace.style.gridTemplateColumns = "1.4fr 0.9fr 0.9fr";
+        }
+      }
+
+      function render() {
+        renderScenarioSelect();
+        renderViewSwitch();
+        renderStageLabel();
+        renderConversation();
+        renderStateFields();
+        renderTimeline();
+        applyView();
+        updateUrl();
+        els.prevBtn.disabled = state.stepIndex === 0;
+        els.nextBtn.disabled = state.stepIndex >= getActiveScenario().steps.length - 1;
+      }
+
+      function setScenario(id) {
+        if (!scenarios[id]) return;
+        state.scenarioId = id;
+        state.stepIndex = 0;
+        stopAuto();
+        render();
+      }
+
+      function setView(view) {
+        if (!viewOrder.includes(view)) return;
+        state.view = view;
+        render();
+      }
+
+      function setStep(index) {
+        const total = getActiveScenario().steps.length;
+        state.stepIndex = Math.max(0, Math.min(index, total - 1));
+        render();
+      }
+
+      function next() {
+        if (state.stepIndex < getActiveScenario().steps.length - 1) {
+          setStep(state.stepIndex + 1);
+        }
+      }
+
+      function prev() {
+        if (state.stepIndex > 0) {
+          setStep(state.stepIndex - 1);
+        }
+      }
+
+      function stopAuto() {
+        if (state.timer) {
+          clearInterval(state.timer);
+          state.timer = null;
+        }
+      }
+
+      function maybeStartAuto() {
+        stopAuto();
+        if (els.speedSelect.value !== "auto") return;
+        state.timer = setInterval(() => {
+          if (state.stepIndex >= getActiveScenario().steps.length - 1) {
+            stopAuto();
+            return;
+          }
+          next();
+        }, 2200);
+      }
+
+      function escapeHtml(value) {
+        return value
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("'", "&#39;");
+      }
+
+      els.scenarioSelect.addEventListener("change", (event) => setScenario(event.target.value));
+      els.speedSelect.addEventListener("change", maybeStartAuto);
+      els.prevBtn.addEventListener("click", prev);
+      els.nextBtn.addEventListener("click", next);
+      els.resetBtn.addEventListener("click", () => {
+        stopAuto();
+        setStep(0);
+      });
+      els.viewSwitch.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-view]");
+        if (!button) return;
+        setView(button.dataset.view);
+      });
+      els.scenarioSelect.addEventListener("change", () => {
+        maybeStartAuto();
+      });
+
+      syncFromUrl();
+      render();
+    </script>
+  </body>
+</html>
