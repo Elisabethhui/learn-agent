@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html import escape
 from typing import Callable, Iterable
 from urllib.parse import parse_qs, urlencode
@@ -3086,6 +3086,12 @@ def build_workspace_shell_app(snapshot_provider: Callable[[], WorkspaceShellSnap
 
         query = parse_qs(environ.get("QUERY_STRING", ""))
         snapshot = snapshot_provider() if snapshot_provider is not None else WorkspaceShellSnapshot()
+        conversation_id = query.get("conversation_id", [None])[0]
+        if conversation_id:
+            snapshot = replace(
+                snapshot,
+                runtime_status=replace(snapshot.runtime_status, conversation_id=conversation_id),
+            )
         html = render_workspace_shell_html(
             view=query.get("view", ["home"])[0],
             lang=query.get("lang", ["zh"])[0],

@@ -382,6 +382,18 @@ class WorkspaceShellTest(unittest.TestCase):
         self.assertEqual(payload["workspace_projection"]["snapshot"]["runtime_status"]["provider_mode"], "no-key")
         self.assertIn("no-key", payload["workspace_projection"]["signal"])
 
+    def test_workspace_shell_page_preserves_query_conversation_id_for_composer(self) -> None:
+        app = build_workspace_shell_app()
+
+        status, _headers, body = invoke_wsgi_app(
+            app,
+            path="/",
+            query_string="conversation_id=ui-clarifying&lang=en&view=home",
+        )
+
+        self.assertEqual(status, "200 OK")
+        self.assertIn('data-conversation-id="ui-clarifying"', body)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,7 +79,8 @@ class FakeNoKeyModelProvider(ModelProvider):
         prompt_job_type = str(request.metadata.get("prompt_job_type", "general_support_reply"))
         lang = str(request.metadata.get("lang", "zh"))
         user_text = _latest_user_text(request.messages)
-        text = _fake_text(prompt_job_type=prompt_job_type, lang=lang, user_text=user_text)
+        context = _latest_user_context(request.messages)
+        text = _fake_text(prompt_job_type=prompt_job_type, lang=lang, user_text=user_text, context=context)
         structured_payload = {
             "prompt_job_type": prompt_job_type,
             "provider_mode": "no-key",
@@ -116,7 +117,17 @@ def _latest_user_text(messages: tuple[ProviderMessage, ...]) -> str:
     return messages[-1].text if messages else ""
 
 
-def _fake_text(*, prompt_job_type: str, lang: str, user_text: str) -> str:
+def _latest_user_context(messages: tuple[ProviderMessage, ...]) -> Mapping[str, object]:
+    for message in reversed(messages):
+        if message.role == "user":
+            context = message.metadata.get("context")
+            return context if isinstance(context, Mapping) else {}
+    return {}
+
+
+def _fake_text(*, prompt_job_type: str, lang: str, user_text: str, context: Mapping[str, object]) -> str:
+    if prompt_job_type == "candidate_target_explanation":
+        return _candidate_target_text(lang=lang, user_text=user_text, context=context)
     if lang == "zh":
         replies = {
             "target_clarification_reply": f"我已收到：{user_text}。我们先把学习目标整理成一个可执行、可检查的结果。",
@@ -142,6 +153,35 @@ def _fake_text(*, prompt_job_type: str, lang: str, user_text: str) -> str:
             "fallback_reply": "The model path is unavailable, but your message was saved. We can continue with a conservative reply.",
         }
     return replies.get(prompt_job_type, replies["general_support_reply"])
+
+
+def _candidate_target_text(*, lang: str, user_text: str, context: Mapping[str, object]) -> str:
+    candidate_targets = context.get("candidate_targets")
+    candidates = candidate_targets if isinstance(candidate_targets, tuple) else ()
+    labels = tuple(
+        str(candidate.get("label"))
+        for candidate in candidates
+        if isinstance(candidate, Mapping) and candidate.get("label")
+    )
+    recommended = context.get("recommended_target")
+    recommended_label = str(recommended) if isinstance(recommended, str) and recommended else (labels[0] if labels else None)
+    if lang == "zh":
+        if not labels:
+            return f"我已收到：{user_text}。已经达到澄清轮次上限，我会给出候选目标并推荐一个可先执行的方向。"
+        candidate_lines = "\n".join(f"- {label}" for label in labels)
+        return (
+            f"我已收到：{user_text}。已经达到澄清轮次上限。候选目标：\n"
+            f"{candidate_lines}\n"
+            f"推荐：{recommended_label}"
+        )
+    if not labels:
+        return f"I received: {user_text}. We reached the clarification limit, so I'll show candidate targets and recommend one practical direction."
+    candidate_lines = "\n".join(f"- {label}" for label in labels)
+    return (
+        f"I received: {user_text}. We reached the clarification limit. Candidate targets:\n"
+        f"{candidate_lines}\n"
+        f"Recommended: {recommended_label}"
+    )
 
 
 def _intent_for_prompt_job_type(prompt_job_type: str) -> str:

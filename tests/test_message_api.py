@@ -273,6 +273,9 @@ class MessageApiTest(unittest.TestCase):
         self.assertEqual(fallback_payload["assistant_message"]["metadata"]["clarification_status"], "candidate_fallback")
         self.assertEqual(len(fallback_payload["assistant_message"]["metadata"]["candidate_targets"]), 3)
         self.assertIsNotNone(fallback_payload["assistant_message"]["metadata"]["recommended_target"])
+        assistant_text = fallback_payload["assistant_message"]["text"]
+        self.assertIn("Build practical skills in I want to learn AI", assistant_text)
+        self.assertIn("Recommended: Build practical skills in I want to learn AI", assistant_text)
 
     def test_duplicate_client_message_without_conversation_id_uses_server_conversation(self) -> None:
         api = create_default_message_api()
