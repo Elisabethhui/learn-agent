@@ -701,6 +701,24 @@ def _render_chat_message(turn: WorkspaceConversationTurn, lang: str) -> str:
     """
 
 
+def _render_runtime_summary(status: WorkspaceRuntimeStatusSnapshot, lang: str) -> str:
+    runtime_label = "Runtime" if lang == "en" else "运行状态"
+    provider_label = "Provider" if lang == "en" else "Provider"
+    conversation_label = "Conversation" if lang == "en" else "Conversation"
+    return f"""
+      <article class="summary-card runtime-summary" data-runtime-summary>
+        <span>{escape(runtime_label)}</span>
+        <strong data-runtime-state>{escape(status.runtime_status)}</strong>
+        <p data-provider-summary>{escape(status.provider_summary)}</p>
+        <p>
+          <span>{escape(provider_label)}: </span><code data-provider-mode>{escape(status.provider_mode)}</code>
+          <span> / </span><code data-provider-status>{escape(status.provider_status)}</code>
+        </p>
+        <p>{escape(conversation_label)}: <code data-conversation-id-value>{escape(status.conversation_id or "local-conversation")}</code></p>
+      </article>
+    """
+
+
 def _render_summary_card(card: WorkspaceSummaryCard, lang: str) -> str:
     label, _ = _label_pair(lang, card.zh_label, card.en_label)
     value, _ = _label_pair(lang, card.zh_value, card.en_value)
@@ -1483,6 +1501,10 @@ def _render_view_panel(view: str, lang: str, snapshot: WorkspaceShellSnapshot) -
         note = "只读壳层 / Read-only shell" if snapshot.read_only and lang == "zh" else "Read-only shell / 只读壳层"
         home = snapshot.home
         conversation = "".join(_render_chat_message(turn, lang) for turn in home.conversation)
+        validation_text = "请输入内容后再发送。" if lang == "zh" else "Enter a message before sending."
+        composer_label = "发送" if lang == "zh" else "Send"
+        sending_label = "发送中..." if lang == "zh" else "Sending..."
+        placeholder_text = "在这里输入消息..." if lang == "zh" else "Type your message here..."
         cards = f"""
           <div class="home-layout">
             <section class="conversation-surface" aria-label="{escape('Conversation' if lang == 'en' else '对话')}" data-surface="conversation">
@@ -1500,17 +1522,18 @@ def _render_view_panel(view: str, lang: str, snapshot: WorkspaceShellSnapshot) -
               <div class="conversation-stream">
                 {conversation}
               </div>
-              <div class="composer" aria-label="{escape('Compose a follow-up question' if lang == 'en' else '继续对话输入')}" data-section="composer">
-                <div class="composer-placeholder">{escape(home.composer_en if lang == 'en' else home.composer_zh)}</div>
-                <div class="composer-actions">
-                  <span class="composer-chip">{escape('Continue conversation' if lang == 'en' else '继续对话')}</span>
-                  <span class="composer-chip">{escape('Review path' if lang == 'en' else '查看路径')}</span>
-                  <span class="composer-chip">{escape('Open materials' if lang == 'en' else '打开资料')}</span>
+              <form class="composer" aria-label="{escape('Compose a follow-up question' if lang == 'en' else '继续对话输入')}" data-section="composer" data-validation-message="{escape(validation_text)}" data-sending-label="{escape(sending_label)}">
+                <label class="composer-label" for="composer-text">{escape(home.composer_en if lang == 'en' else home.composer_zh)}</label>
+                <div class="composer-row">
+                  <textarea id="composer-text" name="text" rows="3" autocomplete="off" placeholder="{escape(placeholder_text)}" data-composer-input></textarea>
+                  <button class="composer-submit" type="submit" data-submit-label="{escape(composer_label)}">{escape(composer_label)}</button>
                 </div>
-              </div>
+                <p class="composer-validation" data-composer-validation hidden></p>
+              </form>
             </section>
 
             <aside class="summary-rail" aria-label="{escape('Learning state summaries' if lang == 'en' else '学习状态摘要')}">
+              {_render_runtime_summary(snapshot.runtime_status, lang)}
               {_render_summary_card(home.baseline, lang)}
               {_render_summary_card(home.next_checkpoint, lang)}
               {_render_summary_card(home.learning_memory, lang)}
@@ -2654,30 +2677,84 @@ def render_workspace_shell_html(
         display: grid;
         gap: 12px;
         padding: 16px 18px;
-        border-radius: 20px;
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        background: rgba(255, 255, 255, 0.04);
+        border-radius: 8px;
+        border: 1px solid rgba(45, 212, 191, 0.38);
+        background: rgba(15, 23, 42, 0.92);
+        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.22);
+        position: sticky;
+        bottom: 14px;
       }}
 
-      .composer-placeholder {{
+      .composer-label {{
         color: rgba(239, 246, 251, 0.72);
         line-height: 1.6;
+        font-size: 14px;
       }}
 
-      .composer-actions {{
-        display: flex;
-        flex-wrap: wrap;
+      .composer-row {{
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
         gap: 8px;
+        align-items: stretch;
       }}
 
-      .composer-chip {{
-        display: inline-flex;
-        align-items: center;
-        padding: 7px 10px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.08);
-        color: rgba(239, 246, 251, 0.8);
-        font-size: 12px;
+      .composer textarea {{
+        width: 100%;
+        min-height: 86px;
+        resize: vertical;
+        border: 1px solid rgba(226, 232, 240, 0.38);
+        border-radius: 8px;
+        padding: 11px 12px;
+        background: rgba(255, 255, 255, 0.12);
+        color: #eff6fb;
+        font: inherit;
+        line-height: 1.45;
+      }}
+
+      .composer textarea::placeholder {{
+        color: rgba(226, 232, 240, 0.68);
+      }}
+
+      .composer textarea:focus {{
+        outline: 2px solid rgba(20, 184, 166, 0.45);
+        outline-offset: 2px;
+      }}
+
+      .composer textarea.is-invalid {{
+        border-color: rgba(248, 113, 113, 0.86);
+      }}
+
+      .composer-submit {{
+        min-width: 88px;
+        min-height: 86px;
+        border: 0;
+        border-radius: 8px;
+        padding: 0 16px;
+        background: #14b8a6;
+        color: #09201d;
+        font: inherit;
+        font-weight: 800;
+        cursor: pointer;
+      }}
+
+      .composer-submit:disabled {{
+        cursor: wait;
+        opacity: 0.62;
+      }}
+
+      .composer-validation {{
+        margin: 0;
+        color: #fecaca;
+        font-size: 13px;
+      }}
+
+      .runtime-summary code {{
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        color: var(--accent);
+      }}
+
+      .chat-bubble.is-pending {{
+        opacity: 0.72;
       }}
 
       .summary-rail {{
@@ -2801,10 +2878,18 @@ def render_workspace_shell_html(
         .settings-row-grid {{
           grid-template-columns: 1fr;
         }}
+
+        .composer-row {{
+          grid-template-columns: 1fr;
+        }}
+
+        .composer-submit {{
+          min-height: 44px;
+        }}
       }}
     </style>
   </head>
-  <body data-lang="{escape(active_lang)}" data-view="{escape(active_view)}">
+  <body data-lang="{escape(active_lang)}" data-view="{escape(active_view)}" data-conversation-id="{escape(shell_snapshot.runtime_status.conversation_id or '')}">
     <div class="app-shell">
       <aside class="sidebar">
         <section class="brand">
@@ -2841,14 +2926,160 @@ def render_workspace_shell_html(
         </main>
       </div>
     </div>
+    <script>
+      (() => {{
+        const body = document.body;
+        const form = document.querySelector('[data-section="composer"]');
+        const stream = document.querySelector('.conversation-stream');
+        const input = document.querySelector('[data-composer-input]');
+        const validation = document.querySelector('[data-composer-validation]');
+        const submit = document.querySelector('.composer-submit');
+        const lang = body.dataset.lang || 'zh';
+        const view = body.dataset.view || 'home';
+
+        const labels = {{
+          user: lang === 'en' ? 'You' : '你',
+          assistant: lang === 'en' ? 'Learning agent' : '学习助手',
+          system: lang === 'en' ? 'System' : '系统',
+          network: lang === 'en' ? 'The message could not be sent.' : '消息发送失败。',
+        }};
+
+        const escapeHtml = (value) => String(value)
+          .replaceAll('&', '&amp;')
+          .replaceAll('<', '&lt;')
+          .replaceAll('>', '&gt;')
+          .replaceAll('"', '&quot;')
+          .replaceAll("'", '&#39;');
+
+        const messageText = (message) => message.text || (lang === 'en' ? message.en_text : message.zh_text) || message.en_text || message.zh_text || '';
+
+        const messageHtml = (message, pending = false) => {{
+          const role = message.role || 'assistant';
+          const speaker = labels[role] || role;
+          return `<article class="chat-bubble ${{escapeHtml(role)}}${{pending ? ' is-pending' : ''}}">
+            <div class="chat-speaker">${{escapeHtml(speaker)}}</div>
+            <div class="chat-body">${{escapeHtml(messageText(message))}}</div>
+          </article>`;
+        }};
+
+        const renderMessages = (messages) => {{
+          if (!stream || !Array.isArray(messages)) return;
+          stream.innerHTML = messages.map((message) => messageHtml(message)).join('');
+          stream.scrollTop = stream.scrollHeight;
+        }};
+
+        const updateRuntimeSummary = (payload) => {{
+          const status = payload.provider_status || payload.workspace_projection?.snapshot?.runtime_status || {{}};
+          const runtime = payload.workspace_projection?.snapshot?.runtime_status || {{}};
+          const conversationId = payload.conversation_id || runtime.conversation_id || body.dataset.conversationId || 'local-conversation';
+          body.dataset.conversationId = conversationId;
+          const setText = (selector, value) => {{
+            const element = document.querySelector(selector);
+            if (element && value !== undefined && value !== null) element.textContent = value;
+          }};
+          setText('[data-conversation-id-value]', conversationId);
+          setText('[data-runtime-state]', payload.runtime_status || runtime.runtime_status || 'active');
+          setText('[data-provider-mode]', status.mode || runtime.provider_mode || 'no-key');
+          setText('[data-provider-status]', status.status || runtime.provider_status || 'completed');
+          setText('[data-provider-summary]', status.summary || runtime.provider_summary || '');
+        }};
+
+        const setValidation = (message) => {{
+          if (!validation || !input) return;
+          validation.textContent = message || '';
+          validation.hidden = !message;
+          input.classList.toggle('is-invalid', Boolean(message));
+          input.setAttribute('aria-invalid', message ? 'true' : 'false');
+        }};
+
+        const setSubmitting = (isSubmitting) => {{
+          if (!submit || !input) return;
+          submit.disabled = isSubmitting;
+          input.disabled = isSubmitting;
+          submit.textContent = isSubmitting ? form.dataset.sendingLabel : submit.dataset.submitLabel;
+        }};
+
+        const clientMessageId = () => {{
+          if (window.crypto?.randomUUID) return `ui-${{window.crypto.randomUUID()}}`;
+          return `ui-${{Date.now().toString(36)}}-${{Math.random().toString(36).slice(2)}}`;
+        }};
+
+        const loadWorkspace = async () => {{
+          try {{
+            const params = new URLSearchParams({{ lang, view }});
+            if (body.dataset.conversationId) params.set('conversation_id', body.dataset.conversationId);
+            const response = await fetch(`/workspace?${{params.toString()}}`);
+            if (!response.ok) return;
+            const payload = await response.json();
+            if (payload.messages?.length) renderMessages(payload.messages);
+            updateRuntimeSummary(payload);
+          }} catch (_error) {{
+            return;
+          }}
+        }};
+
+        form?.addEventListener('submit', async (event) => {{
+          event.preventDefault();
+          const text = input?.value || '';
+          if (!text.trim()) {{
+            setValidation(form.dataset.validationMessage);
+            return;
+          }}
+          setValidation('');
+          const payload = {{
+            conversation_id: body.dataset.conversationId || null,
+            client_message_id: clientMessageId(),
+            text,
+            lang,
+            view,
+          }};
+          setSubmitting(true);
+          if (stream) {{
+            stream.insertAdjacentHTML('beforeend', messageHtml({{ role: 'user', text }}, true));
+            stream.scrollTop = stream.scrollHeight;
+          }}
+          try {{
+            const response = await fetch('/message', {{
+              method: 'POST',
+              headers: {{ 'Content-Type': 'application/json' }},
+              body: JSON.stringify(payload),
+            }});
+            const result = await response.json();
+            if (!response.ok) {{
+              setValidation(result.message || labels.network);
+              return;
+            }}
+            renderMessages(result.workspace_projection?.snapshot?.home?.conversation || [result.user_message, result.assistant_message]);
+            updateRuntimeSummary(result);
+            input.value = '';
+          }} catch (_error) {{
+            setValidation(labels.network);
+          }} finally {{
+            setSubmitting(false);
+          }}
+        }});
+
+        loadWorkspace();
+      }})();
+    </script>
   </body>
 </html>
 """
 
 
 def build_workspace_shell_app(snapshot_provider: Callable[[], WorkspaceShellSnapshot] | None = None):
+    message_api = None
+
     def application(environ, start_response):
+        nonlocal message_api
         path = environ.get("PATH_INFO", "/")
+        if path in ("/message", "/workspace"):
+            if message_api is None:
+                from .message_api import create_default_message_api
+
+                message_api = create_default_message_api()
+            return message_api.wsgi_app(environ, start_response)
+
         if path not in ("", "/"):
             start_response("404 Not Found", [("Content-Type", "text/plain; charset=utf-8")])
             return [b"Not Found"]

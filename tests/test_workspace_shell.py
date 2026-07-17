@@ -40,6 +40,45 @@ def invoke_wsgi_app(app, path: str = "/", query_string: str = "") -> tuple[str, 
     return captured["status"], captured["headers"], body
 
 
+def invoke_wsgi_json(
+    app,
+    *,
+    method: str,
+    path: str,
+    payload: dict | None = None,
+    query_string: str = "",
+) -> tuple[str, dict[str, str], dict]:
+    import json
+
+    body = json.dumps(payload or {}).encode("utf-8")
+    environ = {
+        "REQUEST_METHOD": method,
+        "SCRIPT_NAME": "",
+        "PATH_INFO": path,
+        "QUERY_STRING": query_string,
+        "SERVER_NAME": "127.0.0.1",
+        "SERVER_PORT": "8000",
+        "SERVER_PROTOCOL": "HTTP/1.1",
+        "CONTENT_LENGTH": str(len(body)),
+        "CONTENT_TYPE": "application/json",
+        "wsgi.version": (1, 0),
+        "wsgi.url_scheme": "http",
+        "wsgi.input": io.BytesIO(body),
+        "wsgi.errors": io.StringIO(),
+        "wsgi.multithread": False,
+        "wsgi.multiprocess": False,
+        "wsgi.run_once": False,
+    }
+    captured: dict[str, object] = {}
+
+    def start_response(status: str, headers: list[tuple[str, str]]) -> None:
+        captured["status"] = status
+        captured["headers"] = dict(headers)
+
+    response_body = b"".join(app(environ, start_response)).decode("utf-8")
+    return captured["status"], captured["headers"], json.loads(response_body)
+
+
 class WorkspaceShellTest(unittest.TestCase):
     def test_default_shell_renders_the_home_view_and_sidebar_navigation(self) -> None:
         html = render_workspace_shell_html()
@@ -52,6 +91,11 @@ class WorkspaceShellTest(unittest.TestCase):
         self.assertIn("Next checkpoint", html)
         self.assertIn("Learning memory summary", html)
         self.assertIn("输入问题，继续对话", html)
+        self.assertIn("data-section=\"composer\"", html)
+        self.assertIn("data-conversation-id-value", html)
+        self.assertIn("const messageText", html)
+        self.assertIn("client_message_id", html)
+        self.assertNotIn("action_type", html)
         self.assertIn("data-view=\"home\"", html)
         self.assertIn("data-view=\"materials\"", html)
         self.assertIn("data-view=\"path\"", html)
@@ -61,6 +105,7 @@ class WorkspaceShellTest(unittest.TestCase):
         self.assertIn("导出", html)
         self.assertIn("只读壳层", html)
         self.assertIn("当前页面", html)
+        self.assertIn("Provider status has not been checked yet.", html)
         self.assertIn("position: fixed", html)
         self.assertNotIn("provenance graph", html.lower())
         self.assertNotIn("audit report", html.lower())
@@ -251,6 +296,91 @@ class WorkspaceShellTest(unittest.TestCase):
         self.assertIn('data-view="settings"', html)
         self.assertIn('data-lang="en"', html)
         self.assertIn("Read-only shell", html)
+
+    def test_workspace_shell_post_message_endpoint_supports_composer_submit(self) -> None:
+        app = build_workspace_shell_app()
+
+        status, _headers, payload = invoke_wsgi_json(
+            app,
+            method="POST",
+            path="/message",
+            payload={
+                "conversation_id": None,
+                "client_message_id": "ui-test-submit",
+                "text": "I want to learn RAG evaluation",
+                "lang": "en",
+                "view": "home",
+            },
+        )
+
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(payload["conversation_id"], "local-conversation")
+        self.assertEqual(payload["user_message"]["text"], "I want to learn RAG evaluation")
+        self.assertEqual(payload["user_message"]["client_message_id"], "ui-test-submit")
+        self.assertEqual(payload["assistant_message"]["role"], "assistant")
+        self.assertEqual(payload["provider_status"]["mode"], "no-key")
+        self.assertIn("No API key", payload["provider_status"]["summary"])
+        self.assertEqual(
+            [turn["role"] for turn in payload["workspace_projection"]["snapshot"]["home"]["conversation"]],
+            ["user", "assistant"],
+        )
+
+    def test_workspace_shell_rejects_empty_composer_submit_without_turn(self) -> None:
+        app = build_workspace_shell_app()
+
+        status, _headers, payload = invoke_wsgi_json(
+            app,
+            method="POST",
+            path="/message",
+            payload={
+                "conversation_id": "conv-empty-ui",
+                "client_message_id": "ui-empty-submit",
+                "text": "  \n ",
+                "lang": "en",
+                "view": "home",
+            },
+        )
+        read_status, _read_headers, read_payload = invoke_wsgi_json(
+            app,
+            method="GET",
+            path="/workspace",
+            query_string="conversation_id=conv-empty-ui&lang=en&view=home",
+        )
+
+        self.assertEqual(status, "400 Bad Request")
+        self.assertEqual(payload["error"], "validation_error")
+        self.assertIn("text", payload["message"])
+        self.assertEqual(read_status, "200 OK")
+        self.assertEqual(read_payload["messages"], [])
+
+    def test_workspace_shell_workspace_read_shows_no_key_reply_and_summary_after_submit(self) -> None:
+        app = build_workspace_shell_app()
+        invoke_wsgi_json(
+            app,
+            method="POST",
+            path="/message",
+            payload={
+                "conversation_id": "conv-no-key-ui",
+                "client_message_id": "ui-no-key-submit",
+                "text": "Please help me review vector search",
+                "lang": "en",
+                "view": "home",
+            },
+        )
+
+        status, _headers, payload = invoke_wsgi_json(
+            app,
+            method="GET",
+            path="/workspace",
+            query_string="conversation_id=conv-no-key-ui&lang=en&view=home",
+        )
+
+        self.assertEqual(status, "200 OK")
+        self.assertEqual([message["role"] for message in payload["messages"]], ["user", "assistant"])
+        self.assertIn("review", payload["messages"][1]["text"].lower())
+        self.assertEqual(payload["provider_status"]["mode"], "no-key")
+        self.assertEqual(payload["workspace_projection"]["snapshot"]["runtime_status"]["provider_mode"], "no-key")
+        self.assertIn("no-key", payload["workspace_projection"]["signal"])
 
 
 if __name__ == "__main__":
