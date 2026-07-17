@@ -6,6 +6,15 @@ from datetime import datetime, timezone
 from typing import Literal, Mapping, Sequence
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from .model_provider import (
+    FakeNoKeyModelProvider,
+    ModelConfig,
+    ModelProvider,
+    ModelRequest,
+    ProviderMessage,
+    ProviderStatus,
+    ResponseSchema,
+)
 from .runtime_shell import RuntimeEvent
 from .workspace_shell import WorkspaceConversationTurn, WorkspaceShellSnapshot
 
@@ -21,6 +30,7 @@ ConversationPhase = Literal[
     "general_support",
 ]
 RunStatus = Literal["completed", "degraded", "queued_followup"]
+NoKeyModelProvider = FakeNoKeyModelProvider
 
 
 @dataclass(frozen=True)
@@ -71,73 +81,51 @@ class DetectedIntent:
 
 
 @dataclass(frozen=True)
-class ProviderStatus:
-    mode: str
-    summary: str
-    degraded: bool = False
-
-
-@dataclass(frozen=True)
-class ModelProviderRequest:
-    messages: tuple[ConversationMessage, ...]
-    intent: DetectedIntent
-    lang: str
-    view: str
-
-
-@dataclass(frozen=True)
-class ModelProviderResponse:
-    text: str
-    provider_status: ProviderStatus
-    usage: Mapping[str, int] = field(default_factory=dict)
-
-
-class ModelProvider(ABC):
-    @abstractmethod
-    def generate(self, request: ModelProviderRequest) -> ModelProviderResponse:
-        raise NotImplementedError
-
-
-class NoKeyModelProvider(ModelProvider):
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def generate(self, request: ModelProviderRequest) -> ModelProviderResponse:
-        self.calls += 1
-        user_text = request.messages[-1].text if request.messages else ""
-        if request.lang == "zh":
-            reply = f"我已收到：{user_text}。先把目标说成一个可执行结果，再确认下一步学习路径。"
-        else:
-            reply = f"I received: {user_text}. First, turn the goal into an executable outcome, then confirm the next learning step."
-        return ModelProviderResponse(
-            text=reply,
-            provider_status=ProviderStatus(
-                mode="no-key",
-                summary="No API key configured; deterministic fake provider handled the turn.",
-            ),
-            usage={"prompt_tokens": 0, "completion_tokens": 0},
-        )
-
-
-@dataclass(frozen=True)
 class PromptRunResult:
     assistant_text: str
     provider_status: ProviderStatus
     usage: Mapping[str, int]
+    structured_payload: Mapping[str, object] | None = None
 
 
 class PromptRunner:
-    def __init__(self, provider: ModelProvider):
+    def __init__(
+        self,
+        provider: ModelProvider,
+        *,
+        model_config: ModelConfig | None = None,
+    ):
         self._provider = provider
+        self._model_config = model_config or ModelConfig(model="fake-no-key")
         self.runs = 0
 
-    def run(self, request: ModelProviderRequest) -> PromptRunResult:
+    def run(
+        self,
+        *,
+        messages: Sequence[ConversationMessage],
+        prompt_job_type: str,
+        lang: str,
+        view: str,
+        response_schema: ResponseSchema | None = None,
+    ) -> PromptRunResult:
         self.runs += 1
-        response = self._provider.generate(request)
+        response = self._provider.generate(
+            ModelRequest(
+                messages=tuple(_to_provider_message(message) for message in messages),
+                config=self._model_config,
+                response_schema=response_schema,
+                metadata={
+                    "prompt_job_type": prompt_job_type,
+                    "lang": _normalize_lang(lang),
+                    "view": _normalize_view(view),
+                },
+            )
+        )
         return PromptRunResult(
             assistant_text=response.text,
             provider_status=response.provider_status,
             usage=response.usage,
+            structured_payload=response.structured_payload,
         )
 
 
@@ -465,13 +453,12 @@ class AgentRuntimeController:
             )
         )
 
+        prompt_job_type = _prompt_job_type_for_intent(detected_intent.intent)
         prompt_result = self._prompt_runner.run(
-            ModelProviderRequest(
-                messages=messages_before_reply,
-                intent=detected_intent,
-                lang=_normalize_lang(command.lang),
-                view=_normalize_view(command.view),
-            )
+            messages=messages_before_reply,
+            prompt_job_type=prompt_job_type,
+            lang=command.lang,
+            view=command.view,
         )
         event_ids.append(
             self._append_event(
@@ -479,7 +466,14 @@ class AgentRuntimeController:
                 "model.call.completed",
                 "Model call completed",
                 "The model provider seam completed the generation path.",
-                {"provider_mode": prompt_result.provider_status.mode, "usage": dict(prompt_result.usage)},
+                {
+                    "provider_mode": prompt_result.provider_status.mode,
+                    "provider_status": prompt_result.provider_status.status,
+                    "usage": dict(prompt_result.usage),
+                    "structured_payload": dict(prompt_result.structured_payload)
+                    if prompt_result.structured_payload is not None
+                    else None,
+                },
                 session_id=session.session_id,
                 message_refs=(user_message.message_id,),
                 event_key=_turn_event_key(conversation_id, command.client_message_id, "model.call.completed"),
@@ -673,6 +667,31 @@ def _to_workspace_turn(message: ConversationMessage) -> WorkspaceConversationTur
         zh_text=message.text,
         en_text=message.text,
     )
+
+
+def _to_provider_message(message: ConversationMessage) -> ProviderMessage:
+    return ProviderMessage(
+        role=message.role,
+        text=message.text,
+        metadata={
+            "message_id": message.message_id,
+            "conversation_id": message.conversation_id,
+            "client_message_id": message.client_message_id,
+            **dict(message.metadata),
+        },
+    )
+
+
+def _prompt_job_type_for_intent(intent: ConversationPhase) -> str:
+    return {
+        "target_clarification": "target_clarification_reply",
+        "baseline": "baseline_reply",
+        "learning": "learning_step_reply",
+        "checkpoint": "checkpoint_reply",
+        "review": "review_reply",
+        "target_revision": "target_revision_reply",
+        "general_support": "general_support_reply",
+    }[intent]
 
 
 def _normalize_lang(lang: str) -> str:

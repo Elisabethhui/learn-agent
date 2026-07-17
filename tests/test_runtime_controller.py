@@ -20,6 +20,7 @@ from learning_agent.runtime_controller import (
     RuntimeSessionStore,
     TurnIdempotencyStore,
 )
+from learning_agent.model_provider import ModelConfig, ModelRequest, ProviderMessage, ResponseSchema
 
 
 class RuntimeControllerTest(unittest.TestCase):
@@ -119,8 +120,58 @@ class RuntimeControllerTest(unittest.TestCase):
         self.assertEqual(provider.calls, 1)
         self.assertEqual(runner.runs, 1)
         self.assertEqual(result.provider_status.mode, "no-key")
+        self.assertEqual(result.provider_status.status, "completed")
         self.assertEqual(result.workspace_projection.snapshot.default_view, "path")
         self.assertIn("No API key", result.provider_status.summary)
+        self.assertEqual(provider.requests[0].config.model, "fake-no-key")
+        self.assertEqual(provider.requests[0].metadata["prompt_job_type"], "review_reply")
+        self.assertEqual(provider.requests[0].messages[-1].role, "user")
+
+    def test_fake_provider_uses_same_low_level_request_shape_as_real_provider(self) -> None:
+        provider = NoKeyModelProvider()
+
+        response = provider.generate(
+            ModelRequest(
+                messages=(ProviderMessage(role="user", text="What is my baseline?"),),
+                config=ModelConfig(model="future-real-model", temperature=0.2),
+                response_schema=ResponseSchema(
+                    name="reply_payload",
+                    schema={"type": "object", "properties": {"prompt_job_type": {"type": "string"}}},
+                ),
+                metadata={"prompt_job_type": "baseline_reply", "lang": "en", "view": "home"},
+            )
+        )
+
+        self.assertEqual(response.provider_status.mode, "no-key")
+        self.assertEqual(response.provider_status.status, "completed")
+        self.assertIn("baseline", response.text)
+        self.assertEqual(response.structured_payload["prompt_job_type"], "baseline_reply")
+        self.assertEqual(response.structured_payload["schema_name"], "reply_payload")
+        self.assertIsNone(response.degradation)
+
+    def test_fake_provider_does_not_receive_or_decide_conversation_phase(self) -> None:
+        provider = NoKeyModelProvider()
+        controller = AgentRuntimeController(
+            store=InMemoryRuntimeTurnStore(),
+            prompt_runner=PromptRunner(provider),
+        )
+
+        result = controller.handle_message(
+            MessageCommand(
+                conversation_id="conv-provider-boundary",
+                client_message_id="client-provider-boundary",
+                text="Please quiz me",
+                lang="en",
+                view="home",
+            )
+        )
+
+        request = provider.requests[0]
+        self.assertEqual(result.detected_intent.intent, "checkpoint")
+        self.assertEqual(request.metadata["prompt_job_type"], "checkpoint_reply")
+        self.assertNotIn("intent", request.metadata)
+        self.assertNotIn("phase", request.metadata)
+        self.assertNotIn("policy", request.metadata)
 
     def test_duplicate_client_message_returns_prior_turn_without_duplicate_side_effects(self) -> None:
         provider = NoKeyModelProvider()
