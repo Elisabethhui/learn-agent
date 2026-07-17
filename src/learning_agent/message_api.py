@@ -6,6 +6,7 @@ from dataclasses import asdict, is_dataclass
 from datetime import datetime
 from threading import Lock
 from typing import Any, Callable, Iterable, Mapping
+from urllib.parse import parse_qs
 from wsgiref.simple_server import make_server
 
 from .model_provider import FakeNoKeyModelProvider, ProviderStatus
@@ -17,7 +18,6 @@ from .runtime_controller import (
     DetectedIntent,
     InMemoryRuntimeTurnStore,
     MessageCommand,
-    TurnIdempotencyStore,
     WorkspaceProjection,
 )
 
@@ -26,16 +26,27 @@ StartResponse = Callable[[str, list[tuple[str, str]]], None]
 
 
 class MessageApi:
-    def __init__(self, controller: AgentRuntimeController, turn_store: TurnIdempotencyStore | None = None):
+    def __init__(self, controller: AgentRuntimeController, turn_store: InMemoryRuntimeTurnStore | None = None):
         self._controller = controller
         self._turn_store = turn_store
         self._seen_responses: set[tuple[str, str]] = set()
         self._turn_lock = Lock()
 
     def wsgi_app(self, environ: Mapping[str, Any], start_response: StartResponse) -> Iterable[bytes]:
-        if environ.get("PATH_INFO") != "/message":
+        path = environ.get("PATH_INFO")
+        method = environ.get("REQUEST_METHOD")
+        if path == "/workspace":
+            if method != "GET":
+                return self._json_response(
+                    start_response,
+                    "405 Method Not Allowed",
+                    {"error": "method_not_allowed", "message": "GET /workspace is required."},
+                )
+            return self._handle_workspace_read(environ, start_response)
+
+        if path != "/message":
             return self._json_response(start_response, "404 Not Found", {"error": "not_found"})
-        if environ.get("REQUEST_METHOD") != "POST":
+        if method != "POST":
             return self._json_response(
                 start_response,
                 "405 Method Not Allowed",
@@ -61,6 +72,39 @@ class MessageApi:
                 "400 Bad Request",
                 {"error": "validation_error", "message": str(exc)},
             )
+
+    def _handle_workspace_read(
+        self,
+        environ: Mapping[str, Any],
+        start_response: StartResponse,
+    ) -> Iterable[bytes]:
+        if self._turn_store is None:
+            return self._json_response(
+                start_response,
+                "500 Internal Server Error",
+                {"error": "store_unavailable", "message": "GET /workspace requires a readable runtime store."},
+            )
+        query = parse_qs(str(environ.get("QUERY_STRING") or ""), keep_blank_values=True)
+        conversation_id = _optional_query_string(query, "conversation_id")
+        lang = _optional_query_string(query, "lang") or "en"
+        view = _optional_query_string(query, "view") or "home"
+        with self._turn_lock:
+            result = self._controller.read_workspace(
+                conversation_id=conversation_id,
+                lang=lang,
+                view=view,
+            )
+        return self._json_response(
+            start_response,
+            "200 OK",
+            {
+                "conversation_id": result.conversation_id,
+                "messages": [_message_payload(message) for message in result.messages],
+                "workspace_projection": _workspace_projection_payload(result.workspace_projection),
+                "provider_status": _provider_status_payload(result.provider_status),
+                "runtime_status": result.runtime_status,
+            },
+        )
 
     def _is_duplicate(self, conversation_id: str, client_message_id: str) -> bool:
         if self._turn_store is not None:
@@ -138,6 +182,14 @@ def _required_string(payload: Mapping[str, Any], field_name: str) -> str:
     if not value.strip():
         raise ValueError(f"{field_name} is required and must not be blank")
     return value
+
+
+def _optional_query_string(query: Mapping[str, list[str]], field_name: str) -> str | None:
+    values = query.get(field_name)
+    if not values:
+        return None
+    value = values[0]
+    return value if value.strip() else None
 
 
 def _turn_result_payload(result: AgentTurnResult, *, duplicate: bool) -> dict[str, Any]:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 import sys
 from pathlib import Path
+from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = ROOT / "src"
@@ -20,6 +21,7 @@ from learning_agent.runtime_controller import (
     RuntimeSessionStore,
     TurnIdempotencyStore,
 )
+from learning_agent.runtime_shell import RuntimeEvent
 from learning_agent.model_provider import ModelConfig, ModelRequest, ProviderMessage, ResponseSchema
 
 
@@ -321,6 +323,35 @@ class RuntimeControllerTest(unittest.TestCase):
             [result.user_message.message_id, result.assistant_message.message_id],
         )
         self.assertNotIn(events[0].event_id, {result.user_message.message_id, result.assistant_message.message_id})
+
+    def test_read_workspace_preserves_failed_provider_status_from_events(self) -> None:
+        store = InMemoryRuntimeTurnStore()
+        controller = AgentRuntimeController(
+            store=store,
+            prompt_runner=PromptRunner(NoKeyModelProvider()),
+        )
+        conversation = store.get_or_create_conversation("conv-failed-read", datetime.now(timezone.utc))
+        store.append_event(
+            conversation.conversation_id,
+            RuntimeEvent(
+                event_id="evt-failed-provider",
+                occurred_at=datetime.now(timezone.utc),
+                event_type="model.call.failed",
+                severity="error",
+                actor="runtime-controller",
+                title="Model call failed",
+                summary="Provider failed.",
+                conversation_id=conversation.conversation_id,
+                payload={"provider_mode": "test-failed"},
+            ),
+        )
+
+        result = controller.read_workspace(conversation_id="conv-failed-read", lang="en", view="home")
+
+        self.assertEqual(result.provider_status.mode, "test-failed")
+        self.assertEqual(result.provider_status.status, "failed")
+        self.assertTrue(result.provider_status.degraded)
+        self.assertEqual(result.workspace_projection.snapshot.runtime_status.provider_status, "failed")
 
 
 if __name__ == "__main__":

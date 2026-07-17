@@ -574,6 +574,16 @@ def _build_workspace_runtime_state():
 
 
 @dataclass(frozen=True)
+class WorkspaceRuntimeStatusSnapshot:
+    conversation_id: str | None = None
+    runtime_status: str = "idle"
+    provider_mode: str = "unknown"
+    provider_status: str = "unknown"
+    provider_summary: str = "Provider status has not been checked yet."
+    degraded: bool = False
+
+
+@dataclass(frozen=True)
 class WorkspaceShellSnapshot:
     default_view: str = "home"
     default_lang: str = "zh"
@@ -585,6 +595,7 @@ class WorkspaceShellSnapshot:
     materials: MaterialsLibrarySnapshot = field(default_factory=_build_default_materials_snapshot)
     history: WorkspaceHistorySnapshot = field(default_factory=_build_default_history_snapshot)
     settings: WorkspaceSettingsSnapshot = field(default_factory=_build_default_settings_snapshot)
+    runtime_status: WorkspaceRuntimeStatusSnapshot = field(default_factory=WorkspaceRuntimeStatusSnapshot)
 
 
 _VIEW_COPY = {

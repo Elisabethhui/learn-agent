@@ -19,6 +19,48 @@ from learning_agent.runtime_controller import AgentRuntimeController, InMemoryRu
 
 
 class MessageApiTest(unittest.TestCase):
+    def test_get_workspace_creates_or_selects_active_conversation_with_projection(self) -> None:
+        api = create_default_message_api()
+
+        status, headers, payload = _get_json(api, "/workspace", "conversation_id=conv-read&lang=en&view=home")
+
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertEqual(payload["conversation_id"], "conv-read")
+        self.assertEqual(payload["messages"], [])
+        self.assertEqual(payload["provider_status"]["mode"], "no-key")
+        self.assertEqual(payload["runtime_status"], "active")
+        self.assertEqual(payload["workspace_projection"]["snapshot"]["default_view"], "home")
+        self.assertEqual(payload["workspace_projection"]["snapshot"]["default_lang"], "en")
+        runtime_status = payload["workspace_projection"]["snapshot"]["runtime_status"]
+        self.assertEqual(runtime_status["conversation_id"], "conv-read")
+        self.assertEqual(runtime_status["provider_mode"], "no-key")
+        self.assertEqual(runtime_status["provider_status"], "completed")
+        self.assertFalse(runtime_status["degraded"])
+
+    def test_get_workspace_without_conversation_id_returns_server_active_conversation(self) -> None:
+        api = create_default_message_api()
+
+        status, _headers, payload = _get_json(api, "/workspace")
+
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(payload["conversation_id"], "local-conversation")
+        self.assertEqual(payload["workspace_projection"]["snapshot"]["runtime_status"]["conversation_id"], "local-conversation")
+
+    def test_get_workspace_without_conversation_id_returns_latest_active_conversation(self) -> None:
+        api = create_default_message_api()
+        _post_json(
+            api,
+            "/message",
+            _message_body(conversation_id="conv-active", client_message_id="client-active"),
+        )
+
+        status, _headers, payload = _get_json(api, "/workspace")
+
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(payload["conversation_id"], "conv-active")
+        self.assertEqual([message["role"] for message in payload["messages"]], ["user", "assistant"])
+
     def test_post_message_success_returns_turn_contract(self) -> None:
         api = create_default_message_api()
 
@@ -45,7 +87,71 @@ class MessageApiTest(unittest.TestCase):
         self.assertTrue(payload["workspace_projection"]["projection_updated"])
         self.assertEqual(payload["workspace_projection"]["snapshot"]["default_view"], "home")
         self.assertEqual(payload["workspace_projection"]["snapshot"]["default_lang"], "en")
+        self.assertEqual(payload["workspace_projection"]["snapshot"]["runtime_status"]["provider_mode"], "no-key")
+        self.assertEqual(payload["workspace_projection"]["snapshot"]["runtime_status"]["runtime_status"], "active")
         self.assertFalse(payload["duplicate"])
+
+    def test_get_workspace_after_post_message_reads_messages_and_snapshot(self) -> None:
+        api = create_default_message_api()
+
+        post_status, _post_headers, post_payload = _post_json(
+            api,
+            "/message",
+            _message_body(
+                conversation_id="conv-read-after-write",
+                client_message_id="client-read-after-write",
+                text="I want to learn retrieval augmented generation",
+            ),
+        )
+        get_status, _get_headers, get_payload = _get_json(
+            api,
+            "/workspace",
+            "conversation_id=conv-read-after-write&lang=en&view=home",
+        )
+
+        self.assertEqual(post_status, "200 OK")
+        self.assertEqual(get_status, "200 OK")
+        self.assertEqual(get_payload["conversation_id"], "conv-read-after-write")
+        self.assertEqual(
+            [message["role"] for message in get_payload["messages"]],
+            ["user", "assistant"],
+        )
+        self.assertEqual(
+            get_payload["messages"][0]["message_id"],
+            post_payload["user_message"]["message_id"],
+        )
+        self.assertEqual(
+            get_payload["messages"][1]["message_id"],
+            post_payload["assistant_message"]["message_id"],
+        )
+        projection = get_payload["workspace_projection"]["snapshot"]
+        self.assertEqual(
+            [turn["role"] for turn in projection["home"]["conversation"]],
+            ["user", "assistant"],
+        )
+        self.assertEqual(projection["runtime_status"]["provider_mode"], "no-key")
+        self.assertEqual(projection["runtime_status"]["provider_status"], "completed")
+        self.assertEqual(projection["runtime_status"]["runtime_status"], "active")
+
+    def test_get_workspace_returns_recent_messages_only(self) -> None:
+        api = create_default_message_api()
+        for index in range(11):
+            _post_json(
+                api,
+                "/message",
+                _message_body(
+                    conversation_id="conv-recent",
+                    client_message_id=f"client-recent-{index}",
+                    text=f"general hello {index}",
+                ),
+            )
+
+        status, _headers, payload = _get_json(api, "/workspace", "conversation_id=conv-recent")
+
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(len(payload["messages"]), 20)
+        self.assertEqual(payload["messages"][0]["client_message_id"], "client-recent-1")
+        self.assertEqual(payload["messages"][-1]["role"], "assistant")
 
     def test_post_message_rejects_empty_text_before_turn(self) -> None:
         api = create_default_message_api()
@@ -171,6 +277,36 @@ class MessageApiTest(unittest.TestCase):
         self.assertEqual(payload["provider_status"]["status"], "degraded")
         self.assertIn("fallback", payload["assistant_message"]["text"])
 
+    def test_get_workspace_after_degraded_post_preserves_visible_degraded_status(self) -> None:
+        store = InMemoryRuntimeTurnStore()
+        api = MessageApi(
+            AgentRuntimeController(
+                store=store,
+                prompt_runner=PromptRunner(_DegradedProvider()),
+            ),
+            store,
+        )
+
+        _post_json(
+            api,
+            "/message",
+            _message_body(
+                conversation_id="conv-degraded-read",
+                client_message_id="client-degraded-read",
+                text="hello there",
+            ),
+        )
+        status, _headers, payload = _get_json(api, "/workspace", "conversation_id=conv-degraded-read")
+
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(payload["provider_status"]["mode"], "test-degraded")
+        self.assertEqual(payload["provider_status"]["status"], "degraded")
+        self.assertTrue(payload["provider_status"]["degraded"])
+        runtime_status = payload["workspace_projection"]["snapshot"]["runtime_status"]
+        self.assertEqual(runtime_status["provider_mode"], "test-degraded")
+        self.assertEqual(runtime_status["provider_status"], "degraded")
+        self.assertTrue(runtime_status["degraded"])
+
 
 class _DegradedProvider:
     def generate(self, request: ModelRequest) -> ModelResponse:
@@ -210,6 +346,24 @@ def _post_json(api: MessageApi, path: str, body: dict[str, Any]) -> tuple[str, d
         "PATH_INFO": path,
         "CONTENT_LENGTH": str(len(encoded)),
         "wsgi.input": BytesIO(encoded),
+    }
+    captured: dict[str, Any] = {}
+
+    def start_response(status: str, headers: list[tuple[str, str]]) -> None:
+        captured["status"] = status
+        captured["headers"] = dict(headers)
+
+    response_body = b"".join(api.wsgi_app(environ, start_response))
+    return captured["status"], captured["headers"], json.loads(response_body.decode("utf-8"))
+
+
+def _get_json(api: MessageApi, path: str, query_string: str = "") -> tuple[str, dict[str, str], dict[str, Any]]:
+    environ = {
+        "REQUEST_METHOD": "GET",
+        "PATH_INFO": path,
+        "QUERY_STRING": query_string,
+        "CONTENT_LENGTH": "0",
+        "wsgi.input": BytesIO(b""),
     }
     captured: dict[str, Any] = {}
 

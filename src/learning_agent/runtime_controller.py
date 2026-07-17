@@ -13,7 +13,7 @@ from .model_provider import (
 from .prompt_runner import PromptJob, PromptJobMessage, PromptJobType, PromptRunner
 from .runtime_shell import RuntimeEvent
 from .target_intake import TargetClarifier
-from .workspace_shell import WorkspaceConversationTurn, WorkspaceShellSnapshot
+from .workspace_shell import WorkspaceConversationTurn, WorkspaceRuntimeStatusSnapshot, WorkspaceShellSnapshot
 
 
 MessageRole = Literal["user", "assistant", "system"]
@@ -85,6 +85,15 @@ class WorkspaceProjection:
 
 
 @dataclass(frozen=True)
+class WorkspaceReadResult:
+    conversation_id: str
+    messages: tuple[ConversationMessage, ...]
+    workspace_projection: WorkspaceProjection
+    provider_status: ProviderStatus
+    runtime_status: str
+
+
+@dataclass(frozen=True)
 class AgentTurnResult:
     conversation_id: str
     user_message: ConversationMessage
@@ -113,6 +122,14 @@ class StoredTurnRecord:
 class ConversationStore(ABC):
     @abstractmethod
     def get_or_create_conversation(self, conversation_id: str | None, now: datetime) -> Conversation:
+        raise NotImplementedError
+
+    @abstractmethod
+    def active_conversation_id(self) -> str | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def mark_active_conversation(self, conversation_id: str) -> None:
         raise NotImplementedError
 
     @abstractmethod
@@ -196,15 +213,24 @@ class InMemoryRuntimeTurnStore(RuntimeTurnStore):
         self._sessions: dict[str, RuntimeSession] = {}
         self._turns: dict[tuple[str, str], StoredTurnRecord] = {}
         self._user_messages_by_client_id: dict[tuple[str, str], str] = {}
+        self._active_conversation_id: str | None = None
 
     def get_or_create_conversation(self, conversation_id: str | None, now: datetime) -> Conversation:
-        durable_id = conversation_id or "local-conversation"
+        durable_id = conversation_id or self._active_conversation_id or "local-conversation"
         existing = self._conversations.get(durable_id)
         if existing:
+            self.mark_active_conversation(existing.conversation_id)
             return existing
         conversation = Conversation(conversation_id=durable_id, created_at=now, updated_at=now)
         self._conversations[durable_id] = conversation
+        self.mark_active_conversation(conversation.conversation_id)
         return conversation
+
+    def active_conversation_id(self) -> str | None:
+        return self._active_conversation_id
+
+    def mark_active_conversation(self, conversation_id: str) -> None:
+        self._active_conversation_id = conversation_id
 
     def messages_for(self, conversation_id: str) -> tuple[ConversationMessage, ...]:
         return self._messages.get(conversation_id, ())
@@ -297,6 +323,7 @@ class WorkspaceProjector:
         lang: str,
         view: str,
         provider_status: ProviderStatus,
+        runtime_status: str = "active",
     ) -> WorkspaceProjection:
         shell_snapshot = WorkspaceShellSnapshot(
             default_view=_normalize_view(view),
@@ -304,6 +331,14 @@ class WorkspaceProjector:
             home=replace(
                 WorkspaceShellSnapshot().home,
                 conversation=tuple(_to_workspace_turn(message) for message in messages),
+            ),
+            runtime_status=WorkspaceRuntimeStatusSnapshot(
+                conversation_id=conversation_id,
+                runtime_status=runtime_status,
+                provider_mode=provider_status.mode,
+                provider_status=provider_status.status,
+                provider_summary=provider_status.summary,
+                degraded=provider_status.degraded,
             ),
         )
         return WorkspaceProjection(
@@ -513,6 +548,38 @@ class AgentRuntimeController:
             provider_status=prompt_result.provider_status,
         )
 
+    def read_workspace(
+        self,
+        *,
+        conversation_id: str | None,
+        lang: str,
+        view: str,
+        recent_limit: int = 20,
+    ) -> WorkspaceReadResult:
+        conversation = self._store.get_or_create_conversation(conversation_id, self._now_provider())
+        provider_status = _provider_status_from_events(self._store.events_for(conversation.conversation_id))
+        session = self._store.get_or_create_session(
+            conversation_id=conversation.conversation_id,
+            now=self._now_provider(),
+            provider_mode=provider_status.mode,
+        )
+        messages = self._store.messages_for(conversation.conversation_id)[-recent_limit:]
+        projection = self._projector.project(
+            conversation_id=conversation.conversation_id,
+            messages=messages,
+            lang=lang,
+            view=view,
+            provider_status=provider_status,
+            runtime_status=session.runtime_status,
+        )
+        return WorkspaceReadResult(
+            conversation_id=conversation.conversation_id,
+            messages=messages,
+            workspace_projection=projection,
+            provider_status=provider_status,
+            runtime_status=session.runtime_status,
+        )
+
     def _result_from_stored_turn(self, turn: StoredTurnRecord) -> AgentTurnResult:
         user_message = self._store.find_message(turn.conversation_id, turn.user_message_id)
         assistant_message = self._store.find_message(turn.conversation_id, turn.assistant_message_id)
@@ -687,6 +754,49 @@ def _normalize_lang(lang: str) -> str:
 
 def _normalize_view(view: str) -> str:
     return view if view in {"home", "materials", "path", "history", "settings"} else "home"
+
+
+def _default_read_provider_status() -> ProviderStatus:
+    return ProviderStatus(
+        mode="no-key",
+        status="completed",
+        summary="No API key configured; deterministic fake provider is available for runtime turns.",
+    )
+
+
+def _provider_status_from_events(events: Sequence[RuntimeEvent]) -> ProviderStatus:
+    for event in reversed(events):
+        if event.event_type == "model.call.completed":
+            status = str(event.payload.get("provider_status") or "completed")
+            mode = str(event.payload.get("provider_mode") or "unknown")
+            degraded = status == "degraded"
+            return ProviderStatus(
+                mode=mode,
+                status="degraded" if degraded else "completed",
+                summary=(
+                    "Latest model provider call was degraded; the workspace is showing the stored runtime status."
+                    if degraded
+                    else f"Latest model provider call completed through {mode} mode."
+                ),
+                degraded=degraded,
+            )
+        if event.event_type == "model.call.failed":
+            mode = str(event.payload.get("provider_mode") or "unknown")
+            return ProviderStatus(
+                mode=mode,
+                status="failed",
+                summary="Latest model provider call failed; fallback runtime state is visible in the workspace.",
+                degraded=True,
+            )
+        if event.event_type == "agent.reply.fallback_generated":
+            mode = str(event.payload.get("provider_mode") or "unknown")
+            return ProviderStatus(
+                mode=mode,
+                status="degraded",
+                summary="Latest assistant reply used a fallback path.",
+                degraded=True,
+            )
+    return _default_read_provider_status()
 
 
 def _turn_event_key(conversation_id: str, client_message_id: str, event_type: str) -> str:
