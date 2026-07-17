@@ -175,6 +175,9 @@ class RuntimeEvent:
     actor: str
     title: str
     summary: str
+    conversation_id: str | None = None
+    session_id: str | None = None
+    message_refs: tuple[str, ...] = ()
     provenance_refs: tuple[str, ...] = ()
     state_refs: tuple[str, ...] = ()
     payload: Mapping[str, object] = field(default_factory=dict)

@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Literal, Mapping, Sequence
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .runtime_shell import RuntimeEvent
 from .workspace_shell import WorkspaceConversationTurn, WorkspaceShellSnapshot
@@ -40,6 +40,26 @@ class ConversationMessage:
     text: str
     created_at: datetime
     client_message_id: str | None = None
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Conversation:
+    conversation_id: str
+    created_at: datetime
+    updated_at: datetime
+    title: str | None = None
+    metadata: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RuntimeSession:
+    session_id: str
+    conversation_id: str
+    created_at: datetime
+    last_seen_at: datetime
+    provider_mode: str
+    runtime_status: str
     metadata: Mapping[str, object] = field(default_factory=dict)
 
 
@@ -140,7 +160,25 @@ class AgentTurnResult:
     provider_status: ProviderStatus
 
 
-class RuntimeTurnStore(ABC):
+@dataclass(frozen=True)
+class StoredTurnRecord:
+    conversation_id: str
+    client_message_id: str
+    user_message_id: str
+    assistant_message_id: str
+    detected_intent: DetectedIntent
+    run_status: RunStatus
+    appended_event_ids: tuple[str, ...]
+    provider_status: ProviderStatus
+    lang: str
+    view: str
+
+
+class ConversationStore(ABC):
+    @abstractmethod
+    def get_or_create_conversation(self, conversation_id: str | None, now: datetime) -> Conversation:
+        raise NotImplementedError
+
     @abstractmethod
     def messages_for(self, conversation_id: str) -> tuple[ConversationMessage, ...]:
         raise NotImplementedError
@@ -150,6 +188,46 @@ class RuntimeTurnStore(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def find_message(self, conversation_id: str, message_id: str) -> ConversationMessage | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def find_assistant_reply_to(
+        self,
+        conversation_id: str,
+        user_message_id: str,
+    ) -> ConversationMessage | None:
+        raise NotImplementedError
+
+
+class TurnIdempotencyStore(ABC):
+    @abstractmethod
+    def find_turn_by_client_message(
+        self,
+        conversation_id: str,
+        client_message_id: str,
+    ) -> StoredTurnRecord | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def record_completed_turn(self, turn: StoredTurnRecord) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def find_user_message_by_client_message(
+        self,
+        conversation_id: str,
+        client_message_id: str,
+    ) -> ConversationMessage | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def record_user_message_for_client_message(self, message: ConversationMessage) -> None:
+        raise NotImplementedError
+
+
+class RuntimeEventStore(ABC):
+    @abstractmethod
     def append_event(self, conversation_id: str, event: RuntimeEvent) -> None:
         raise NotImplementedError
 
@@ -158,22 +236,120 @@ class RuntimeTurnStore(ABC):
         raise NotImplementedError
 
 
+class RuntimeSessionStore(ABC):
+    @abstractmethod
+    def get_or_create_session(
+        self,
+        *,
+        conversation_id: str,
+        now: datetime,
+        provider_mode: str,
+    ) -> RuntimeSession:
+        raise NotImplementedError
+
+
+class RuntimeTurnStore(ConversationStore, RuntimeEventStore, RuntimeSessionStore, TurnIdempotencyStore, ABC):
+    pass
+
+
 class InMemoryRuntimeTurnStore(RuntimeTurnStore):
     def __init__(self) -> None:
+        self._conversations: dict[str, Conversation] = {}
         self._messages: dict[str, tuple[ConversationMessage, ...]] = {}
         self._events: dict[str, tuple[RuntimeEvent, ...]] = {}
+        self._sessions: dict[str, RuntimeSession] = {}
+        self._turns: dict[tuple[str, str], StoredTurnRecord] = {}
+        self._user_messages_by_client_id: dict[tuple[str, str], str] = {}
+
+    def get_or_create_conversation(self, conversation_id: str | None, now: datetime) -> Conversation:
+        durable_id = conversation_id or "local-conversation"
+        existing = self._conversations.get(durable_id)
+        if existing:
+            return existing
+        conversation = Conversation(conversation_id=durable_id, created_at=now, updated_at=now)
+        self._conversations[durable_id] = conversation
+        return conversation
 
     def messages_for(self, conversation_id: str) -> tuple[ConversationMessage, ...]:
         return self._messages.get(conversation_id, ())
 
     def append_message(self, message: ConversationMessage) -> None:
         self._messages[message.conversation_id] = self.messages_for(message.conversation_id) + (message,)
+        conversation = self._conversations.get(message.conversation_id)
+        if conversation:
+            self._conversations[message.conversation_id] = replace(conversation, updated_at=message.created_at)
+
+    def find_message(self, conversation_id: str, message_id: str) -> ConversationMessage | None:
+        for message in self.messages_for(conversation_id):
+            if message.message_id == message_id:
+                return message
+        return None
+
+    def find_assistant_reply_to(
+        self,
+        conversation_id: str,
+        user_message_id: str,
+    ) -> ConversationMessage | None:
+        for message in self.messages_for(conversation_id):
+            if message.role == "assistant" and message.metadata.get("in_reply_to") == user_message_id:
+                return message
+        return None
+
+    def find_turn_by_client_message(
+        self,
+        conversation_id: str,
+        client_message_id: str,
+    ) -> StoredTurnRecord | None:
+        return self._turns.get((conversation_id, client_message_id))
+
+    def record_completed_turn(self, turn: StoredTurnRecord) -> None:
+        self._turns[(turn.conversation_id, turn.client_message_id)] = turn
+
+    def find_user_message_by_client_message(
+        self,
+        conversation_id: str,
+        client_message_id: str,
+    ) -> ConversationMessage | None:
+        message_id = self._user_messages_by_client_id.get((conversation_id, client_message_id))
+        if message_id is None:
+            return None
+        return self.find_message(conversation_id, message_id)
+
+    def record_user_message_for_client_message(self, message: ConversationMessage) -> None:
+        if message.client_message_id is None:
+            raise ValueError("user message client_message_id is required for idempotency")
+        self._user_messages_by_client_id[(message.conversation_id, message.client_message_id)] = message.message_id
 
     def append_event(self, conversation_id: str, event: RuntimeEvent) -> None:
+        if any(existing.event_id == event.event_id for existing in self.events_for(conversation_id)):
+            return
         self._events[conversation_id] = self.events_for(conversation_id) + (event,)
 
     def events_for(self, conversation_id: str) -> tuple[RuntimeEvent, ...]:
         return self._events.get(conversation_id, ())
+
+    def get_or_create_session(
+        self,
+        *,
+        conversation_id: str,
+        now: datetime,
+        provider_mode: str,
+    ) -> RuntimeSession:
+        existing = self._sessions.get(conversation_id)
+        if existing:
+            updated = replace(existing, last_seen_at=now, provider_mode=provider_mode)
+            self._sessions[conversation_id] = updated
+            return updated
+        session = RuntimeSession(
+            session_id=f"session-{uuid4().hex}",
+            conversation_id=conversation_id,
+            created_at=now,
+            last_seen_at=now,
+            provider_mode=provider_mode,
+            runtime_status="active",
+        )
+        self._sessions[conversation_id] = session
+        return session
 
 
 class WorkspaceProjector:
@@ -222,16 +398,29 @@ class AgentRuntimeController:
         if not command.client_message_id.strip():
             raise ValueError("client_message_id is required")
 
-        conversation_id = command.conversation_id or "local-conversation"
-        event_ids: list[str] = []
-        user_message = self._message(
+        conversation = self._store.get_or_create_conversation(command.conversation_id, self._now_provider())
+        conversation_id = conversation.conversation_id
+        duplicate_turn = self._store.find_turn_by_client_message(conversation_id, command.client_message_id)
+        if duplicate_turn:
+            return self._result_from_stored_turn(duplicate_turn)
+
+        session = self._store.get_or_create_session(
             conversation_id=conversation_id,
-            role="user",
-            text=normalized_text,
-            client_message_id=command.client_message_id,
-            metadata={"lang": command.lang, "view": command.view},
+            now=self._now_provider(),
+            provider_mode="pending",
         )
-        self._store.append_message(user_message)
+        event_ids: list[str] = []
+        user_message = self._store.find_user_message_by_client_message(conversation_id, command.client_message_id)
+        if user_message is None:
+            user_message = self._message(
+                conversation_id=conversation_id,
+                role="user",
+                text=normalized_text,
+                client_message_id=command.client_message_id,
+                metadata={"lang": command.lang, "view": command.view},
+            )
+            self._store.append_message(user_message)
+            self._store.record_user_message_for_client_message(user_message)
         event_ids.append(
             self._append_event(
                 conversation_id,
@@ -239,6 +428,9 @@ class AgentRuntimeController:
                 "Message received",
                 "A user message was accepted through the runtime controller.",
                 {"message_id": user_message.message_id, "client_message_id": command.client_message_id},
+                session_id=session.session_id,
+                message_refs=(user_message.message_id,),
+                event_key=_turn_event_key(conversation_id, command.client_message_id, "message.received"),
             )
         )
 
@@ -255,6 +447,9 @@ class AgentRuntimeController:
                     "detected_intent": detected_intent.intent,
                     "confidence": detected_intent.confidence,
                 },
+                session_id=session.session_id,
+                message_refs=(user_message.message_id,),
+                event_key=_turn_event_key(conversation_id, command.client_message_id, "controller.intent_detected"),
             )
         )
         event_ids.append(
@@ -264,6 +459,9 @@ class AgentRuntimeController:
                 "Prompt run started",
                 "The prompt runner seam started a short assistant turn.",
                 {"message_id": user_message.message_id, "intent": detected_intent.intent},
+                session_id=session.session_id,
+                message_refs=(user_message.message_id,),
+                event_key=_turn_event_key(conversation_id, command.client_message_id, "prompt.run.started"),
             )
         )
 
@@ -282,17 +480,31 @@ class AgentRuntimeController:
                 "Model call completed",
                 "The model provider seam completed the generation path.",
                 {"provider_mode": prompt_result.provider_status.mode, "usage": dict(prompt_result.usage)},
+                session_id=session.session_id,
+                message_refs=(user_message.message_id,),
+                event_key=_turn_event_key(conversation_id, command.client_message_id, "model.call.completed"),
             )
         )
-
-        assistant_message = self._message(
+        session = self._store.get_or_create_session(
             conversation_id=conversation_id,
-            role="assistant",
-            text=prompt_result.assistant_text,
-            client_message_id=None,
-            metadata={"detected_intent": detected_intent.intent, "provider_mode": prompt_result.provider_status.mode},
+            now=self._now_provider(),
+            provider_mode=prompt_result.provider_status.mode,
         )
-        self._store.append_message(assistant_message)
+
+        assistant_message = self._store.find_assistant_reply_to(conversation_id, user_message.message_id)
+        if assistant_message is None:
+            assistant_message = self._message(
+                conversation_id=conversation_id,
+                role="assistant",
+                text=prompt_result.assistant_text,
+                client_message_id=None,
+                metadata={
+                    "detected_intent": detected_intent.intent,
+                    "provider_mode": prompt_result.provider_status.mode,
+                    "in_reply_to": user_message.message_id,
+                },
+            )
+            self._store.append_message(assistant_message)
         event_ids.append(
             self._append_event(
                 conversation_id,
@@ -300,6 +512,9 @@ class AgentRuntimeController:
                 "Assistant reply generated",
                 "The controller appended one assistant message for the user-facing transcript.",
                 {"message_id": assistant_message.message_id, "in_reply_to": user_message.message_id},
+                session_id=session.session_id,
+                message_refs=(user_message.message_id, assistant_message.message_id),
+                event_key=_turn_event_key(conversation_id, command.client_message_id, "agent.reply.generated"),
             )
         )
 
@@ -317,18 +532,59 @@ class AgentRuntimeController:
                 "Workspace projection updated",
                 "The workspace projection was refreshed without rendering HTML.",
                 {"signal": projection.signal},
+                session_id=session.session_id,
+                message_refs=(user_message.message_id, assistant_message.message_id),
+                event_key=_turn_event_key(conversation_id, command.client_message_id, "workspace.projection.updated"),
             )
         )
 
+        run_status: RunStatus = "degraded" if prompt_result.provider_status.degraded else "completed"
+        self._store.record_completed_turn(
+            StoredTurnRecord(
+                conversation_id=conversation_id,
+                client_message_id=command.client_message_id,
+                user_message_id=user_message.message_id,
+                assistant_message_id=assistant_message.message_id,
+                detected_intent=detected_intent,
+                run_status=run_status,
+                appended_event_ids=tuple(event_ids),
+                provider_status=prompt_result.provider_status,
+                lang=command.lang,
+                view=command.view,
+            )
+        )
         return AgentTurnResult(
             conversation_id=conversation_id,
             user_message=user_message,
             assistant_message=assistant_message,
             detected_intent=detected_intent,
-            run_status="degraded" if prompt_result.provider_status.degraded else "completed",
+            run_status=run_status,
             workspace_projection=projection,
             appended_event_ids=tuple(event_ids),
             provider_status=prompt_result.provider_status,
+        )
+
+    def _result_from_stored_turn(self, turn: StoredTurnRecord) -> AgentTurnResult:
+        user_message = self._store.find_message(turn.conversation_id, turn.user_message_id)
+        assistant_message = self._store.find_message(turn.conversation_id, turn.assistant_message_id)
+        if user_message is None or assistant_message is None:
+            raise RuntimeError("stored idempotency record references missing messages")
+        projection = self._projector.project(
+            conversation_id=turn.conversation_id,
+            messages=self._store.messages_for(turn.conversation_id),
+            lang=turn.lang,
+            view=turn.view,
+            provider_status=turn.provider_status,
+        )
+        return AgentTurnResult(
+            conversation_id=turn.conversation_id,
+            user_message=user_message,
+            assistant_message=assistant_message,
+            detected_intent=turn.detected_intent,
+            run_status=turn.run_status,
+            workspace_projection=projection,
+            appended_event_ids=turn.appended_event_ids,
+            provider_status=turn.provider_status,
         )
 
     def _message(
@@ -357,8 +613,12 @@ class AgentRuntimeController:
         title: str,
         summary: str,
         payload: Mapping[str, object],
+        *,
+        session_id: str | None = None,
+        message_refs: tuple[str, ...] = (),
+        event_key: str | None = None,
     ) -> str:
-        event_id = f"evt-{uuid4().hex}"
+        event_id = event_key or f"evt-{uuid4().hex}"
         self._store.append_event(
             conversation_id,
             RuntimeEvent(
@@ -369,6 +629,9 @@ class AgentRuntimeController:
                 actor="runtime-controller",
                 title=title,
                 summary=summary,
+                conversation_id=conversation_id,
+                session_id=session_id,
+                message_refs=message_refs,
                 state_refs=(f"conversation:{conversation_id}",),
                 payload=payload,
             ),
@@ -418,6 +681,10 @@ def _normalize_lang(lang: str) -> str:
 
 def _normalize_view(view: str) -> str:
     return view if view in {"home", "materials", "path", "history", "settings"} else "home"
+
+
+def _turn_event_key(conversation_id: str, client_message_id: str, event_type: str) -> str:
+    return f"evt-{uuid5(NAMESPACE_URL, f'{conversation_id}:{client_message_id}:{event_type}').hex}"
 
 
 def _contains_any(text: str, needles: tuple[str, ...]) -> bool:

@@ -11,10 +11,14 @@ if str(SRC_DIR) not in sys.path:
 
 from learning_agent.runtime_controller import (
     AgentRuntimeController,
+    ConversationStore,
     InMemoryRuntimeTurnStore,
     MessageCommand,
     NoKeyModelProvider,
     PromptRunner,
+    RuntimeEventStore,
+    RuntimeSessionStore,
+    TurnIdempotencyStore,
 )
 
 
@@ -67,6 +71,11 @@ class RuntimeControllerTest(unittest.TestCase):
             store.events_for("conv-001")[1].payload["detected_intent"],
             "target_clarification",
         )
+        self.assertEqual(store.events_for("conv-001")[0].conversation_id, "conv-001")
+        self.assertEqual(
+            store.events_for("conv-001")[-1].message_refs,
+            (result.user_message.message_id, result.assistant_message.message_id),
+        )
 
     def test_empty_text_is_rejected_before_a_normal_turn_is_created(self) -> None:
         store = InMemoryRuntimeTurnStore()
@@ -112,6 +121,99 @@ class RuntimeControllerTest(unittest.TestCase):
         self.assertEqual(result.provider_status.mode, "no-key")
         self.assertEqual(result.workspace_projection.snapshot.default_view, "path")
         self.assertIn("No API key", result.provider_status.summary)
+
+    def test_duplicate_client_message_returns_prior_turn_without_duplicate_side_effects(self) -> None:
+        provider = NoKeyModelProvider()
+        runner = PromptRunner(provider)
+        store = InMemoryRuntimeTurnStore()
+        controller = AgentRuntimeController(
+            store=store,
+            prompt_runner=runner,
+        )
+        command = MessageCommand(
+            conversation_id="conv-dup",
+            client_message_id="client-dup",
+            text="I want to learn agent systems",
+            lang="en",
+            view="home",
+        )
+
+        first = controller.handle_message(command)
+        second = controller.handle_message(command)
+
+        self.assertEqual(provider.calls, 1)
+        self.assertEqual(runner.runs, 1)
+        self.assertEqual(first.user_message.message_id, second.user_message.message_id)
+        self.assertEqual(first.assistant_message.message_id, second.assistant_message.message_id)
+        self.assertEqual(first.appended_event_ids, second.appended_event_ids)
+        self.assertEqual(
+            [message.role for message in store.messages_for("conv-dup")],
+            ["user", "assistant"],
+        )
+        self.assertEqual(len(store.events_for("conv-dup")), 6)
+
+    def test_retry_after_missing_completed_turn_record_reuses_persisted_messages_and_events(self) -> None:
+        provider = NoKeyModelProvider()
+        runner = PromptRunner(provider)
+        store = InMemoryRuntimeTurnStore()
+        controller = AgentRuntimeController(
+            store=store,
+            prompt_runner=runner,
+        )
+        command = MessageCommand(
+            conversation_id="conv-retry",
+            client_message_id="client-retry",
+            text="I want to learn agent systems",
+            lang="en",
+            view="home",
+        )
+        first = controller.handle_message(command)
+        store._turns.clear()
+
+        second = controller.handle_message(command)
+
+        self.assertEqual(first.user_message.message_id, second.user_message.message_id)
+        self.assertEqual(first.assistant_message.message_id, second.assistant_message.message_id)
+        self.assertEqual(first.appended_event_ids, second.appended_event_ids)
+        self.assertEqual(
+            [message.role for message in store.messages_for("conv-retry")],
+            ["user", "assistant"],
+        )
+        self.assertEqual(len(store.events_for("conv-retry")), 6)
+
+    def test_conversation_session_message_and_event_identities_are_separate(self) -> None:
+        store = InMemoryRuntimeTurnStore()
+        controller = AgentRuntimeController(
+            store=store,
+            prompt_runner=PromptRunner(NoKeyModelProvider()),
+        )
+
+        result = controller.handle_message(
+            MessageCommand(
+                conversation_id="conv-identity",
+                client_message_id="client-identity",
+                text="What should I review next?",
+                lang="en",
+                view="history",
+            )
+        )
+        events = store.events_for("conv-identity")
+
+        self.assertIsInstance(store, ConversationStore)
+        self.assertIsInstance(store, RuntimeEventStore)
+        self.assertIsInstance(store, RuntimeSessionStore)
+        self.assertIsInstance(store, TurnIdempotencyStore)
+        self.assertEqual(result.conversation_id, "conv-identity")
+        self.assertNotEqual(events[0].session_id, result.conversation_id)
+        self.assertTrue(events[0].session_id.startswith("session-"))
+        self.assertEqual(events[0].conversation_id, result.conversation_id)
+        self.assertEqual(events[0].message_refs, (result.user_message.message_id,))
+        self.assertEqual(events[-1].message_refs, (result.user_message.message_id, result.assistant_message.message_id))
+        self.assertEqual(
+            [message.message_id for message in store.messages_for("conv-identity")],
+            [result.user_message.message_id, result.assistant_message.message_id],
+        )
+        self.assertNotIn(events[0].event_id, {result.user_message.message_id, result.assistant_message.message_id})
 
 
 if __name__ == "__main__":
