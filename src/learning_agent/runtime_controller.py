@@ -10,7 +10,7 @@ from .model_provider import (
     FakeNoKeyModelProvider,
     ProviderStatus,
 )
-from .prompt_runner import PromptJob, PromptJobMessage, PromptJobType, PromptRunner
+from .prompt_runner import PromptJob, PromptJobMessage, PromptJobType, PromptRunFailure, PromptRunResult, PromptRunner
 from .runtime_shell import RuntimeEvent
 from .runtime_policy import LEARNING_RUNTIME_POLICY
 from .target_intake import ClarificationRound, TargetClarificationResult, TargetClarifier
@@ -515,28 +515,55 @@ class AgentRuntimeController:
             runtime_state=state_after,
             clarification_outcome=clarification_outcome,
         )
-        prompt_result = self._prompt_runner.run(prompt_job)
-        event_ids.append(
-            self._append_event(
-                conversation_id,
-                "model.call.completed",
-                "Model call completed",
-                "The model provider seam completed the generation path.",
-                {
-                    "provider_mode": prompt_result.provider_status.mode,
-                    "provider_status": prompt_result.provider_status.status,
-                    "prompt_result_intent": prompt_result.intent,
-                    "prompt_result_confidence": prompt_result.confidence,
-                    "usage": dict(prompt_result.usage),
-                    "structured_payload": dict(prompt_result.structured_payload)
-                    if prompt_result.structured_payload is not None
-                    else None,
-                },
-                session_id=session.session_id,
-                message_refs=(user_message.message_id,),
-                event_key=_turn_event_key(conversation_id, command.client_message_id, "model.call.completed"),
+        fallback_generated = False
+        try:
+            prompt_result = self._prompt_runner.run(prompt_job)
+            event_ids.append(
+                self._append_event(
+                    conversation_id,
+                    "model.call.completed",
+                    "Model call completed",
+                    "The model provider seam completed the generation path.",
+                    {
+                        "provider_mode": prompt_result.provider_status.mode,
+                        "provider_status": prompt_result.provider_status.status,
+                        "prompt_result_intent": prompt_result.intent,
+                        "prompt_result_confidence": prompt_result.confidence,
+                        "usage": dict(prompt_result.usage),
+                        "structured_payload": dict(prompt_result.structured_payload)
+                        if prompt_result.structured_payload is not None
+                        else None,
+                    },
+                    session_id=session.session_id,
+                    message_refs=(user_message.message_id,),
+                    event_key=_turn_event_key(conversation_id, command.client_message_id, "model.call.completed"),
+                )
             )
-        )
+        except PromptRunFailure as failure:
+            fallback_generated = True
+            event_ids.append(
+                self._append_event(
+                    conversation_id,
+                    "model.call.failed",
+                    "Model call failed",
+                    "The model or typed parsing path failed; the controller will append a fallback reply.",
+                    {
+                        "provider_mode": failure.provider_status.mode,
+                        "provider_status": failure.provider_status.status,
+                        "failure_kind": failure.kind,
+                        "error": failure.raw_error,
+                    },
+                    session_id=session.session_id,
+                    message_refs=(user_message.message_id,),
+                    event_key=_turn_event_key(conversation_id, command.client_message_id, "model.call.failed"),
+                    severity="error",
+                )
+            )
+            prompt_result = _fallback_prompt_result(
+                detected_intent=detected_intent,
+                provider_status=failure.provider_status,
+                lang=command.lang,
+            )
         session = self._store.get_or_create_session(
             conversation_id=conversation_id,
             now=self._now_provider(),
@@ -556,6 +583,7 @@ class AgentRuntimeController:
                     "prompt_result_intent": prompt_result.intent,
                     "prompt_result_confidence": prompt_result.confidence,
                     "provider_mode": prompt_result.provider_status.mode,
+                    "fallback_generated": fallback_generated,
                     "in_reply_to": user_message.message_id,
                     **_clarification_metadata(clarification_outcome),
                 },
@@ -564,13 +592,25 @@ class AgentRuntimeController:
         event_ids.append(
             self._append_event(
                 conversation_id,
-                "agent.reply.generated",
-                "Assistant reply generated",
-                "The controller appended one assistant message for the user-facing transcript.",
-                {"message_id": assistant_message.message_id, "in_reply_to": user_message.message_id},
+                "agent.reply.fallback_generated" if fallback_generated else "agent.reply.generated",
+                "Fallback assistant reply generated" if fallback_generated else "Assistant reply generated",
+                (
+                    "The controller appended a conservative fallback assistant message for the user-facing transcript."
+                    if fallback_generated
+                    else "The controller appended one assistant message for the user-facing transcript."
+                ),
+                {
+                    "message_id": assistant_message.message_id,
+                    "in_reply_to": user_message.message_id,
+                    "provider_mode": prompt_result.provider_status.mode,
+                },
                 session_id=session.session_id,
                 message_refs=(user_message.message_id, assistant_message.message_id),
-                event_key=_turn_event_key(conversation_id, command.client_message_id, "agent.reply.generated"),
+                event_key=_turn_event_key(
+                    conversation_id,
+                    command.client_message_id,
+                    "agent.reply.fallback_generated" if fallback_generated else "agent.reply.generated",
+                ),
             )
         )
 
@@ -705,6 +745,7 @@ class AgentRuntimeController:
         session_id: str | None = None,
         message_refs: tuple[str, ...] = (),
         event_key: str | None = None,
+        severity: str = "info",
     ) -> str:
         event_id = event_key or f"evt-{uuid4().hex}"
         self._store.append_event(
@@ -713,7 +754,7 @@ class AgentRuntimeController:
                 event_id=event_id,
                 occurred_at=self._now_provider(),
                 event_type=event_type,
-                severity="info",
+                severity=severity,
                 actor="runtime-controller",
                 title=title,
                 summary=summary,
@@ -894,6 +935,41 @@ def _clarification_metadata(clarification: TargetClarificationResult | None) -> 
         if clarification.recommended_target is not None
         else None,
     }
+
+
+def _fallback_prompt_result(
+    *,
+    detected_intent: DetectedIntent,
+    provider_status: ProviderStatus,
+    lang: str,
+) -> PromptRunResult:
+    if _normalize_lang(lang) == "zh":
+        reply_text = "当前模型路径不可用，但你的消息已经保存。我们可以先用保守回复继续推进。"
+    else:
+        reply_text = "The model path is unavailable, but your message was saved. We can continue with a conservative reply."
+    return PromptRunResult(
+        intent=detected_intent.intent,
+        confidence=min(detected_intent.confidence, 0.4),
+        reply_text=reply_text,
+        provider_status=ProviderStatus(
+            mode=provider_status.mode,
+            status="degraded" if provider_status.status != "failed" else "failed",
+            summary=provider_status.summary,
+            degraded=True,
+        ),
+        usage={},
+        structured_payload={
+            "intent": detected_intent.intent,
+            "confidence": min(detected_intent.confidence, 0.4),
+            "reply_text": reply_text,
+            "provider_status": {
+                "mode": provider_status.mode,
+                "status": provider_status.status,
+                "degraded": True,
+            },
+            "fallback_generated": True,
+        },
+    )
 
 
 def _to_workspace_turn(message: ConversationMessage) -> WorkspaceConversationTurn:

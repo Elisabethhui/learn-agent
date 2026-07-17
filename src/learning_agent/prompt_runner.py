@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping as AbstractMapping
 from dataclasses import dataclass, field
 from typing import Literal, Mapping
 
@@ -27,6 +28,7 @@ PromptIntent = Literal[
     "general_support",
 ]
 PromptRole = Literal["user", "assistant", "system"]
+PromptFailureKind = Literal["provider_failure", "parse_failure"]
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,17 @@ class PromptRunResult:
         return self.reply_text
 
 
+@dataclass(frozen=True)
+class PromptRunFailure(Exception):
+    kind: PromptFailureKind
+    message: str
+    provider_status: ProviderStatus
+    raw_error: str | None = None
+
+    def __str__(self) -> str:
+        return self.message
+
+
 class PromptRunner:
     def __init__(
         self,
@@ -75,25 +88,47 @@ class PromptRunner:
 
     def run(self, job: PromptJob) -> PromptRunResult:
         self.runs += 1
-        response = self._provider.generate(
-            ModelRequest(
-                messages=_provider_messages_for(job),
-                config=self._model_config,
-                response_schema=_response_schema_for(job),
-                metadata={
-                    "prompt_job_type": job.job_type,
-                    "lang": _normalize_lang(job.lang),
-                    "view": _normalize_view(job.view),
-                },
-            )
+        request = ModelRequest(
+            messages=_provider_messages_for(job),
+            config=self._model_config,
+            response_schema=_response_schema_for(job),
+            metadata={
+                "prompt_job_type": job.job_type,
+                "lang": _normalize_lang(job.lang),
+                "view": _normalize_view(job.view),
+            },
         )
+        try:
+            response = self._provider.generate(request)
+        except Exception as exc:
+            raise PromptRunFailure(
+                kind="provider_failure",
+                message="model provider failed during prompt generation",
+                provider_status=ProviderStatus(
+                    mode=self._model_config.model,
+                    status="failed",
+                    summary="Model provider failed; fallback reply is required.",
+                    degraded=True,
+                ),
+                raw_error=str(exc),
+            ) from exc
+        if request.response_schema is not None:
+            _validate_structured_payload(response.structured_payload, response.provider_status)
+        if response.provider_status.status == "failed":
+            raise PromptRunFailure(
+                kind="provider_failure",
+                message="model provider returned a failed status",
+                provider_status=response.provider_status,
+                raw_error=None,
+            )
         payload = response.structured_payload
         parsed_intent = _string_payload_value(payload, "intent") or job.intent
         parsed_confidence = _float_payload_value(payload, "confidence")
+        parsed_reply_text = _string_payload_value(payload, "reply_text")
         return PromptRunResult(
             intent=parsed_intent if parsed_intent in _PROMPT_INTENTS else job.intent,
             confidence=parsed_confidence if parsed_confidence is not None else job.confidence,
-            reply_text=response.text,
+            reply_text=parsed_reply_text or response.text,
             provider_status=response.provider_status,
             usage=response.usage,
             structured_payload=response.structured_payload,
@@ -179,6 +214,38 @@ def _float_payload_value(payload: Mapping[str, object] | None, key: str) -> floa
     if isinstance(value, (int, float)):
         return float(value)
     return None
+
+
+def _validate_structured_payload(payload: Mapping[str, object] | None, provider_status: ProviderStatus) -> None:
+    if payload is None:
+        raise PromptRunFailure(
+            kind="parse_failure",
+            message="model response did not include the required structured payload",
+            provider_status=ProviderStatus(
+                mode=provider_status.mode,
+                status="degraded",
+                summary="Model response could not be parsed; fallback reply is required.",
+                degraded=True,
+            ),
+        )
+    required_types = {
+        "intent": str,
+        "confidence": (int, float),
+        "reply_text": str,
+        "provider_status": AbstractMapping,
+    }
+    for key, expected_type in required_types.items():
+        if not isinstance(payload.get(key), expected_type):
+            raise PromptRunFailure(
+                kind="parse_failure",
+                message=f"model response structured payload is missing or invalid: {key}",
+                provider_status=ProviderStatus(
+                    mode=provider_status.mode,
+                    status="degraded",
+                    summary="Model response could not be parsed; fallback reply is required.",
+                    degraded=True,
+                ),
+            )
 
 
 def _normalize_lang(lang: str) -> str:

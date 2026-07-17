@@ -154,7 +154,8 @@ class MessageApiTest(unittest.TestCase):
         self.assertEqual(payload["messages"][-1]["role"], "assistant")
 
     def test_post_message_rejects_empty_text_before_turn(self) -> None:
-        api = create_default_message_api()
+        store = InMemoryRuntimeTurnStore()
+        api = create_default_message_api(store=store)
 
         status, _headers, payload = _post_json(
             api,
@@ -169,9 +170,12 @@ class MessageApiTest(unittest.TestCase):
         self.assertEqual(status, "400 Bad Request")
         self.assertEqual(payload["error"], "validation_error")
         self.assertIn("text", payload["message"])
+        self.assertEqual(store.messages_for("conv-empty"), ())
+        self.assertEqual(store.events_for("conv-empty"), ())
 
     def test_post_message_rejects_ui_owned_action_type(self) -> None:
-        api = create_default_message_api()
+        store = InMemoryRuntimeTurnStore()
+        api = create_default_message_api(store=store)
 
         status, _headers, payload = _post_json(
             api,
@@ -187,6 +191,8 @@ class MessageApiTest(unittest.TestCase):
         self.assertEqual(status, "400 Bad Request")
         self.assertEqual(payload["error"], "validation_error")
         self.assertIn("action_type", payload["message"])
+        self.assertEqual(store.messages_for("conv-action"), ())
+        self.assertEqual(store.events_for("conv-action"), ())
 
     def test_duplicate_client_message_returns_prior_turn_without_duplicate_side_effects(self) -> None:
         store = InMemoryRuntimeTurnStore()
@@ -341,6 +347,38 @@ class MessageApiTest(unittest.TestCase):
         self.assertEqual(payload["provider_status"]["status"], "degraded")
         self.assertIn("fallback", payload["assistant_message"]["text"])
 
+    def test_provider_failure_returns_degraded_fallback_contract(self) -> None:
+        store = InMemoryRuntimeTurnStore()
+        api = MessageApi(
+            AgentRuntimeController(
+                store=store,
+                prompt_runner=PromptRunner(_FailingProvider()),
+            ),
+            store,
+        )
+
+        status, _headers, payload = _post_json(
+            api,
+            "/message",
+            _message_body(
+                conversation_id="conv-http-provider-failure",
+                client_message_id="client-http-provider-failure",
+                text="I want to learn agent debugging",
+            ),
+        )
+
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(payload["run_status"], "degraded")
+        self.assertEqual(payload["provider_status"]["status"], "failed")
+        self.assertTrue(payload["provider_status"]["degraded"])
+        self.assertEqual(payload["user_message"]["text"], "I want to learn agent debugging")
+        self.assertIn("message was saved", payload["assistant_message"]["text"])
+        self.assertIn("model.call.failed", [event.event_type for event in store.events_for("conv-http-provider-failure")])
+        self.assertIn(
+            "agent.reply.fallback_generated",
+            [event.event_type for event in store.events_for("conv-http-provider-failure")],
+        )
+
     def test_get_workspace_after_degraded_post_preserves_visible_degraded_status(self) -> None:
         store = InMemoryRuntimeTurnStore()
         api = MessageApi(
@@ -389,6 +427,11 @@ class _DegradedProvider:
                 "provider_status": {"mode": "test-degraded", "status": "degraded"},
             },
         )
+
+
+class _FailingProvider:
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        raise RuntimeError("synthetic provider outage")
 
 
 def _message_body(**overrides: Any) -> dict[str, Any]:

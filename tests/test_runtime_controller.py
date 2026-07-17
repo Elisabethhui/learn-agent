@@ -22,7 +22,7 @@ from learning_agent.runtime_controller import (
     TurnIdempotencyStore,
 )
 from learning_agent.runtime_shell import RuntimeEvent
-from learning_agent.model_provider import ModelConfig, ModelRequest, ProviderMessage, ResponseSchema
+from learning_agent.model_provider import ModelConfig, ModelRequest, ModelResponse, ProviderMessage, ProviderStatus, ResponseSchema
 
 
 class RuntimeControllerTest(unittest.TestCase):
@@ -429,6 +429,90 @@ class RuntimeControllerTest(unittest.TestCase):
         self.assertEqual(result.provider_status.status, "failed")
         self.assertTrue(result.provider_status.degraded)
         self.assertEqual(result.workspace_projection.snapshot.runtime_status.provider_status, "failed")
+
+    def test_provider_failure_preserves_user_message_and_generates_fallback_turn(self) -> None:
+        store = InMemoryRuntimeTurnStore()
+        controller = AgentRuntimeController(
+            store=store,
+            prompt_runner=PromptRunner(_FailingProvider()),
+        )
+
+        result = controller.handle_message(
+            MessageCommand(
+                conversation_id="conv-provider-failure",
+                client_message_id="client-provider-failure",
+                text="I want to learn vector search",
+                lang="en",
+                view="home",
+            )
+        )
+
+        self.assertEqual(result.run_status, "degraded")
+        self.assertTrue(result.provider_status.degraded)
+        self.assertEqual(result.provider_status.status, "failed")
+        self.assertEqual(result.user_message.text, "I want to learn vector search")
+        self.assertIn("message was saved", result.assistant_message.text)
+        self.assertTrue(result.assistant_message.metadata["fallback_generated"])
+        self.assertEqual(
+            [message.role for message in store.messages_for("conv-provider-failure")],
+            ["user", "assistant"],
+        )
+        event_types = [event.event_type for event in store.events_for("conv-provider-failure")]
+        self.assertIn("model.call.failed", event_types)
+        self.assertIn("agent.reply.fallback_generated", event_types)
+        failed_event = [event for event in store.events_for("conv-provider-failure") if event.event_type == "model.call.failed"][0]
+        self.assertEqual(failed_event.severity, "error")
+        self.assertEqual(failed_event.payload["failure_kind"], "provider_failure")
+        self.assertEqual(result.workspace_projection.snapshot.runtime_status.provider_status, "failed")
+        self.assertTrue(result.workspace_projection.snapshot.runtime_status.degraded)
+
+    def test_parse_failure_preserves_user_message_and_generates_fallback_turn(self) -> None:
+        store = InMemoryRuntimeTurnStore()
+        controller = AgentRuntimeController(
+            store=store,
+            prompt_runner=PromptRunner(_InvalidStructuredProvider()),
+        )
+
+        result = controller.handle_message(
+            MessageCommand(
+                conversation_id="conv-parse-failure",
+                client_message_id="client-parse-failure",
+                text="I want to learn graph RAG",
+                lang="en",
+                view="home",
+            )
+        )
+
+        self.assertEqual(result.run_status, "degraded")
+        self.assertEqual(result.provider_status.status, "degraded")
+        self.assertIn("message was saved", result.assistant_message.text)
+        self.assertEqual(
+            [message.role for message in store.messages_for("conv-parse-failure")],
+            ["user", "assistant"],
+        )
+        event_types = [event.event_type for event in store.events_for("conv-parse-failure")]
+        self.assertIn("model.call.failed", event_types)
+        self.assertIn("agent.reply.fallback_generated", event_types)
+        failed_event = [event for event in store.events_for("conv-parse-failure") if event.event_type == "model.call.failed"][0]
+        self.assertEqual(failed_event.payload["failure_kind"], "parse_failure")
+
+
+class _FailingProvider:
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        raise RuntimeError("synthetic provider outage")
+
+
+class _InvalidStructuredProvider:
+    def generate(self, request: ModelRequest) -> ModelResponse:
+        return ModelResponse(
+            text="This text should not become the assistant reply.",
+            provider_status=ProviderStatus(
+                mode="test-invalid-structured",
+                status="completed",
+                summary="Synthetic invalid structured response.",
+            ),
+            structured_payload={"intent": "target_clarification"},
+        )
 
 
 if __name__ == "__main__":
