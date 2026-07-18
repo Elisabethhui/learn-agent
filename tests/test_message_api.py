@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+import tempfile
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ SRC_DIR = ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from learning_agent.message_api import MessageApi, create_default_message_api
+from learning_agent.message_api import MessageApi, create_default_message_api, create_vault_backed_message_api
 from learning_agent.model_provider import ModelRequest, ModelResponse, ProviderStatus
 from learning_agent.prompt_runner import PromptRunner
 from learning_agent.runtime_controller import AgentRuntimeController, InMemoryRuntimeTurnStore
@@ -282,6 +283,34 @@ class MessageApiTest(unittest.TestCase):
         assistant_text = fallback_payload["assistant_message"]["text"]
         self.assertIn("Build practical skills in I want to learn AI", assistant_text)
         self.assertIn("Recommended: Build practical skills in I want to learn AI", assistant_text)
+
+    def test_vault_backed_message_api_reload_preserves_workspace_conversation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            api = create_vault_backed_message_api(tmpdir)
+            post_status, _post_headers, post_payload = _post_json(
+                api,
+                "/message",
+                _message_body(
+                    conversation_id="conv-vault-api",
+                    client_message_id="client-vault-api",
+                    text="I want to learn vector databases",
+                ),
+            )
+            reloaded_api = create_vault_backed_message_api(tmpdir)
+
+            get_status, _get_headers, get_payload = _get_json(
+                reloaded_api,
+                "/workspace",
+                "conversation_id=conv-vault-api&lang=en&view=home",
+            )
+
+            self.assertEqual(post_status, "200 OK")
+            self.assertEqual(get_status, "200 OK")
+            self.assertEqual([message["role"] for message in get_payload["messages"]], ["user", "assistant"])
+            self.assertEqual(get_payload["messages"][0]["message_id"], post_payload["user_message"]["message_id"])
+            self.assertEqual(get_payload["messages"][1]["message_id"], post_payload["assistant_message"]["message_id"])
+            self.assertEqual(get_payload["workspace_projection"]["snapshot"]["runtime_status"]["conversation_id"], "conv-vault-api")
+            self.assertEqual(get_payload["workspace_projection"]["snapshot"]["home"]["conversation"][0]["role"], "user")
 
     def test_duplicate_client_message_without_conversation_id_uses_server_conversation(self) -> None:
         api = create_default_message_api()

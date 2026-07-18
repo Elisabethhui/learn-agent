@@ -5,6 +5,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
 from threading import Lock
+from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qs
 from wsgiref.simple_server import make_server
@@ -18,15 +19,17 @@ from .runtime_controller import (
     DetectedIntent,
     InMemoryRuntimeTurnStore,
     MessageCommand,
+    RuntimeTurnStore,
     WorkspaceProjection,
 )
+from .runtime_persistence import VaultBackedRuntimeTurnStore
 
 
 StartResponse = Callable[[str, list[tuple[str, str]]], None]
 
 
 class MessageApi:
-    def __init__(self, controller: AgentRuntimeController, turn_store: InMemoryRuntimeTurnStore | None = None):
+    def __init__(self, controller: AgentRuntimeController, turn_store: RuntimeTurnStore | None = None):
         self._controller = controller
         self._turn_store = turn_store
         self._seen_responses: set[tuple[str, str]] = set()
@@ -128,8 +131,17 @@ class MessageApi:
         return [body]
 
 
-def create_default_message_api(store: InMemoryRuntimeTurnStore | None = None) -> MessageApi:
+def create_default_message_api(store: RuntimeTurnStore | None = None) -> MessageApi:
     runtime_store = store or InMemoryRuntimeTurnStore()
+    controller = AgentRuntimeController(
+        store=runtime_store,
+        prompt_runner=PromptRunner(FakeNoKeyModelProvider()),
+    )
+    return MessageApi(controller, runtime_store)
+
+
+def create_vault_backed_message_api(root: str | Path) -> MessageApi:
+    runtime_store = VaultBackedRuntimeTurnStore(root)
     controller = AgentRuntimeController(
         store=runtime_store,
         prompt_runner=PromptRunner(FakeNoKeyModelProvider()),

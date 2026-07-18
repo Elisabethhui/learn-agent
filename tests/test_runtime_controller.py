@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 import sys
+import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -17,10 +18,12 @@ from learning_agent.runtime_controller import (
     MessageCommand,
     NoKeyModelProvider,
     PromptRunner,
+    RuntimeState,
     RuntimeEventStore,
     RuntimeSessionStore,
     TurnIdempotencyStore,
 )
+from learning_agent.runtime_persistence import VaultBackedRuntimeTurnStore
 from learning_agent.runtime_shell import RuntimeEvent
 from learning_agent.model_provider import ModelConfig, ModelRequest, ModelResponse, ProviderMessage, ProviderStatus, ResponseSchema
 
@@ -495,6 +498,60 @@ class RuntimeControllerTest(unittest.TestCase):
         self.assertIn("agent.reply.fallback_generated", event_types)
         failed_event = [event for event in store.events_for("conv-parse-failure") if event.event_type == "model.call.failed"][0]
         self.assertEqual(failed_event.payload["failure_kind"], "parse_failure")
+
+    def test_vault_backed_store_persists_messages_events_and_runtime_state_across_restart(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = VaultBackedRuntimeTurnStore(Path(tmpdir))
+            controller = AgentRuntimeController(
+                store=store,
+                prompt_runner=PromptRunner(NoKeyModelProvider()),
+            )
+
+            first = controller.handle_message(
+                MessageCommand(
+                    conversation_id="conv-vault",
+                    client_message_id="client-vault-1",
+                    text="I want to learn graph RAG",
+                    lang="en",
+                    view="home",
+                )
+            )
+            current_state = store.runtime_state_for("conv-vault")
+            store.save_runtime_state(
+                RuntimeState(
+                    conversation_id="conv-vault",
+                    phase="baseline",
+                    vague_target="I want to learn graph RAG",
+                    clarification_rounds=current_state.clarification_rounds,
+                    stable_target="I want to learn graph RAG",
+                    candidate_targets=current_state.candidate_targets,
+                    recommended_target=current_state.recommended_target,
+                    metadata={"projection": "restored"},
+                )
+            )
+
+            reloaded_store = VaultBackedRuntimeTurnStore(Path(tmpdir))
+            reloaded_controller = AgentRuntimeController(
+                store=reloaded_store,
+                prompt_runner=PromptRunner(NoKeyModelProvider()),
+            )
+            workspace = reloaded_controller.read_workspace(
+                conversation_id="conv-vault",
+                lang="en",
+                view="home",
+            )
+
+            self.assertEqual(
+                [message.role for message in reloaded_store.messages_for("conv-vault")],
+                ["user", "assistant"],
+            )
+            self.assertGreaterEqual(len(reloaded_store.events_for("conv-vault")), 7)
+            self.assertEqual(workspace.conversation_id, "conv-vault")
+            self.assertEqual(workspace.messages[0].message_id, first.user_message.message_id)
+            self.assertEqual(workspace.runtime_status, "active")
+            self.assertEqual(workspace.workspace_projection.snapshot.runtime_status.conversation_id, "conv-vault")
+            self.assertEqual(workspace.workspace_projection.snapshot.default_view, "home")
+            self.assertEqual(reloaded_store.runtime_state_for("conv-vault").phase, "baseline")
 
 
 class _FailingProvider:
