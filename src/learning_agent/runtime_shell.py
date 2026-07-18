@@ -1396,7 +1396,7 @@ def build_dashboard_app(adapter: LearningAgentAdapter):
     return application
 
 
-def serve_dashboard(adapter: LearningAgentAdapter, *, host: str = "127.0.0.1", port: int = 4173) -> None:
+def serve_dashboard(adapter: LearningAgentAdapter, *, host: str = "127.0.0.1", port: int = 4170) -> None:
     application = build_dashboard_app(adapter)
     with make_server(host, port, application) as server:
         print(f"Learning Agent shell listening on http://{host}:{port}")

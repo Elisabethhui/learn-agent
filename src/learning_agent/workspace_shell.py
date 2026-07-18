@@ -3110,7 +3110,7 @@ def build_workspace_shell_app(snapshot_provider: Callable[[], WorkspaceShellSnap
     return application
 
 
-def serve_workspace_shell(*, host: str = "127.0.0.1", port: int = 4173) -> None:
+def serve_workspace_shell(*, host: str = "127.0.0.1", port: int = 4170) -> None:
     application = build_workspace_shell_app()
     with make_server(host, port, application) as server:
         print(f"Learning Workspace shell listening on http://{host}:{port}")
@@ -3120,7 +3120,7 @@ def serve_workspace_shell(*, host: str = "127.0.0.1", port: int = 4173) -> None:
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Serve the learning workspace shell.")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", default=4173, type=int)
+    parser.add_argument("--port", default=4170, type=int)
     args = parser.parse_args(list(argv) if argv is not None else None)
     serve_workspace_shell(host=args.host, port=args.port)
     return 0

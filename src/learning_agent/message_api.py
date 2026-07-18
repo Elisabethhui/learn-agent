@@ -149,7 +149,7 @@ def create_vault_backed_message_api(root: str | Path) -> MessageApi:
     return MessageApi(controller, runtime_store)
 
 
-def run_dev_server(host: str = "127.0.0.1", port: int = 8000) -> None:
+def run_dev_server(host: str = "127.0.0.1", port: int = 4170) -> None:
     api = create_default_message_api()
     with make_server(host, port, api.wsgi_app) as server:
         server.serve_forever()

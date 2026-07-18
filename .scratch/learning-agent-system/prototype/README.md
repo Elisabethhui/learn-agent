@@ -12,13 +12,13 @@ Throwaway interaction prototype for the learning agent design.
 ## Run
 
 ```bash
-python3 -m http.server 4173 -d /Users/huguoqing/zzzhu/code/exp/RAG/vibe/template-files/.scratch/learning-agent-system/prototype
+python3 -m http.server 4170 -d /Users/huguoqing/zzzhu/code/exp/RAG/vibe/template-files/.scratch/learning-agent-system/prototype
 ```
 
 Then open:
 
 ```text
-http://127.0.0.1:4173/
+http://127.0.0.1:4170/
 ```
 
 Use `?scenario=vague_target&view=chat` or switch to `panel` / `timeline` from the floating bar.

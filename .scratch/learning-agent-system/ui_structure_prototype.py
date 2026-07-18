@@ -2238,25 +2238,15 @@ def application(environ, start_response):
     return [payload]
 
 
-def serve(host: str = "127.0.0.1", port: int = 4173) -> None:
-    last_error: OSError | None = None
-    for candidate in range(port, port + 20):
-        try:
-            with make_server(host, candidate, application) as server:
-                print(f"Learning Agent IA prototype listening on http://{host}:{candidate}")
-                server.serve_forever()
-                return
-        except OSError as exc:
-            last_error = exc
-            if getattr(exc, "errno", None) != 48:
-                raise
-
-    raise last_error or OSError("no available port found")
+def serve(host: str = "127.0.0.1", port: int = 4170) -> None:
+    with make_server(host, port, application) as server:
+        print(f"Learning Agent IA prototype listening on http://{host}:{port}")
+        server.serve_forever()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=4173)
+    parser.add_argument("--port", type=int, default=4170)
     args = parser.parse_args()
     serve(host=args.host, port=args.port)
